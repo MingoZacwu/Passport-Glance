@@ -3,7 +3,8 @@
 
 static const uint8_t timeouts[] = {10, 20, 30, 60, 0};
 static const uint8_t capacities[] = {10, 20, 40};
-static const uint8_t volumes[GLANCE_VOLUME_COUNT] = {25, 50, 75};
+// The codec maps 0–100 to -50–0 dB; these steps are -15, -7.5 and 0 dB.
+static const uint8_t volumes[GLANCE_VOLUME_COUNT] = {70, 85, 100};
 static const uint8_t brightnesses[GLANCE_BRIGHTNESS_COUNT] = {25, 50, 72, 100};
 const glance_settings_t glance_settings_defaults = {
     .timeout = 20, .limit = 20, .wake = 1, .hide_wake_body = 1, .volume = 2, .brightness = 2,
@@ -41,8 +42,22 @@ static uint8_t setting_next(const uint8_t *values, size_t n, uint8_t value)
     return values[index + 1 < n ? index + 1 : 0];
 }
 
+bool glance_setting_enabled(const glance_settings_t *prefs, enum glance_setting item)
+{
+    return prefs->sound || (item != RINGTONE && item != VOLUME);
+}
+
+enum glance_setting glance_setting_step(const glance_settings_t *prefs, enum glance_setting item, int direction)
+{
+    do {
+        item = ((int)item + SETTING_COUNT + direction) % SETTING_COUNT;
+    } while (!glance_setting_enabled(prefs, item));
+    return item;
+}
+
 bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item)
 {
+    if (!glance_setting_enabled(prefs, item)) return false;
     switch (item) {
     case SOUND: prefs->sound ^= 1; break;
     case RINGTONE: prefs->ringtone = (prefs->ringtone + 1) % GLANCE_TONE_COUNT; break;
@@ -58,9 +73,10 @@ bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item)
     return true;
 }
 
-bool glance_wake_hides_body(const glance_settings_t *prefs, bool notification_wake)
+glance_preview_t glance_home_preview(const glance_settings_t *prefs, bool notification_wake, bool revealed)
 {
-    return notification_wake && prefs->hide_wake_body;
+    if (notification_wake && prefs->hide_wake_body) return GLANCE_PREVIEW_PRIVATE;
+    return revealed || prefs->preview ? GLANCE_PREVIEW_CONTENT : GLANCE_PREVIEW_SOURCE;
 }
 
 uint8_t glance_tone_volume(const glance_settings_t *prefs) { return volumes[prefs->volume]; }

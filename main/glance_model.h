@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "glance_chime.h"
 
 #pragma once
 
@@ -15,12 +16,11 @@
 #define GLANCE_CALL_LABEL 49
 #define GLANCE_INCOMING_CALL 1
 #define GLANCE_ANCS_NEGATIVE 0x10
-#define GLANCE_TONE_COUNT 3
 #define GLANCE_VOLUME_COUNT 3
 #define GLANCE_BRIGHTNESS_COUNT 4
 
 enum glance_setting {
-    SOUND, RINGTONE, VOLUME, PREVIEW_TONE, BRIGHTNESS, TIMEOUT, LIMIT, WAKE, HIDE_WAKE_BODY, PREVIEW,
+    SOUND, RINGTONE, VOLUME, BRIGHTNESS, TIMEOUT, LIMIT, WAKE, HIDE_WAKE_BODY, PREVIEW,
     PAIR, OPEN_ABOUT, SETTING_COUNT
 };
 
@@ -33,8 +33,13 @@ typedef struct {
 extern const glance_settings_t glance_settings_defaults;
 bool glance_settings_valid(const glance_settings_t *prefs);
 bool glance_settings_decode(glance_settings_t *out, const uint8_t *bytes, size_t len);
+bool glance_setting_enabled(const glance_settings_t *prefs, enum glance_setting item);
+// Move one selectable row in direction -1 or +1, wrapping at the ends.
+enum glance_setting glance_setting_step(const glance_settings_t *prefs, enum glance_setting item, int direction);
 bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item);
-bool glance_wake_hides_body(const glance_settings_t *prefs, bool notification_wake);
+typedef enum { GLANCE_PREVIEW_SOURCE, GLANCE_PREVIEW_PRIVATE, GLANCE_PREVIEW_CONTENT } glance_preview_t;
+
+glance_preview_t glance_home_preview(const glance_settings_t *prefs, bool notification_wake, bool revealed);
 uint8_t glance_tone_volume(const glance_settings_t *prefs);
 // Returns the normal/dimmed PWM level or 0 once the sleep deadline is reached.
 uint8_t glance_screen_level(const glance_settings_t *prefs, uint8_t timeout_s, int64_t idle_us);

@@ -64,6 +64,7 @@ run_static_checks() {
 
     python3 tools/check_repo.py
     python3 tools/check_glyphs.py
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/generate_glance_font.py --check
 
     actionlint_bin="$(resolve_actionlint)"
     if [[ -n "${actionlint_bin}" ]]; then
@@ -92,6 +93,9 @@ run_static_checks() {
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_glance_tools.c main/glance_model.c main/glance_tools.c -o "${test_dir}/test_glance_tools"
     "${test_dir}/test_glance_tools"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_glance_chime.c main/glance_chime.c -o "${test_dir}/test_glance_chime"
+    "${test_dir}/test_glance_chime"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Icomponents/bsp/src \
         tests/test_bsp_display_rounding.c components/bsp/src/bsp_display_rounding.c \
         -o "${test_dir}/test_bsp_display_rounding"

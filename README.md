@@ -24,11 +24,11 @@
 
 ## 开始使用
 
-在 iPhone 的 **设置 → 蓝牙** 连接 **Passport-Glance**，确认配对后允许共享系统通知。如果已连接但没有通知，请检查该蓝牙设备的共享系统通知权限，以及对应 App 的通知预览设置。iPhone 未共享的标题或正文不会显示。
+在 iPhone 的 **设置 → 蓝牙** 连接 **Passport-Glance**，确认配对后允许共享系统通知。已有配对时，Passport 重启或从已加密连接断开后会立刻发可连接广播，前 30 秒用较短的广播间隔，之后回到省电间隔。蓝牙连接由 iPhone 发起；连接后还要等通知服务就绪。如果已连接但没有通知，请检查该蓝牙设备的共享系统通知权限，以及对应 App 的通知预览设置。iPhone 未共享的标题或正文不会显示。
 
 | 位置 | 操作 |
 | --- | --- |
-| 首页 | 上／下循环浏览，短按 OK 打开详情；亮屏停留在首页时，新通知到达会自动切到该条 |
+| 首页 | 上／下循环浏览，短按 OK 打开详情；若通知自动亮屏后隐藏了正文，首次短按 OK 只在首页显示该条标题和正文，再按才打开详情。亮屏停留在首页时，新通知到达会自动切到该条 |
 | 首页长按 | **上**：清除本机通知（需确认） · **OK**：设置 · **下**：工具箱 |
 | 通知详情 | 上／下滚动，长按 OK 返回 |
 | 设置 | 上／下选项目，短按 OK 循环切换并保存；长按 OK 返回。进入「关于」可查看当前固件版本 |
@@ -36,7 +36,7 @@
 
 iPhone 标为静默的通知仍会进入列表；如果已亮屏且正在浏览首页，会显示该条，但它本身不触发响铃或自动亮屏。
 
-默认保留 20 条通知、关闭提示音、20 秒自动熄屏。通知自动亮屏时默认隐藏标题和正文；如果想直接看到内容，请关闭「亮屏隐藏正文」，并将「首页预览」设为「完整」。可调三档提示音量、四档屏幕亮度，也可单独试听铃声。
+默认保留 20 条通知、关闭提示音、20 秒自动熄屏。通知自动亮屏时默认隐藏标题和正文；如果想直接看到内容，请关闭「亮屏隐藏正文」，并将「首页预览」设为「完整」。可调三档提示音量、四档屏幕亮度。通知铃声有「松木」「木语」「微光」三款。开启提示音后，切换铃声或调整提示音量会自动试听当前铃声；关闭提示音时，这两项会变灰并跳过，已选设置不会丢失。
 
 通知只缓存在内存，断开连接时清空；设置和蓝牙配对记录保存在本机 NVS。正文中的 emoji 会过滤，未收录的字符用 `□` 显示。右上角显示本机电量，并在 20% 和 10% 低电量档位提示；iPhone 是否在「电池」小组件中显示 Passport 由 iOS 决定。
 
@@ -60,6 +60,6 @@ idf.py --version
 
 ## 致谢与许可
 
-项目基于 [FoloToy AI Passport](https://github.com/FoloToy/ai-passport) 的板级支持，项目代码使用 [MIT 许可证](LICENSE)。中文字体为 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc) 的 17 px、Medium（500）、4 bpp 压缩子集，按 [SIL OFL](assets/fonts/OFL-NotoSansSC.txt) 分发。固定大字和图标取自 [Montserrat](assets/fonts/OFL-Montserrat.txt) 与 [Font Awesome 5](assets/fonts/LICENSE-FontAwesome5.txt)。emoji 分类数据取自 [Unicode 17.0](https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt)，采用 [Unicode License V3](assets/UNICODE-LICENSE.txt)。
+项目基于 [FoloToy AI Passport](https://github.com/FoloToy/ai-passport) 的板级支持，项目代码使用 [MIT 许可证](LICENSE)。中文字体为 [Noto Sans SC](https://github.com/google/fonts/tree/main/ofl/notosanssc) 的 17 px、Medium（500）、4 bpp 压缩子集，涵盖 GB2312 的全部 6,763 个汉字，并额外收录部分姓名用字、标点及界面字符，按 [SIL OFL](assets/fonts/OFL-NotoSansSC.txt) 分发。固定大字和图标取自 [Montserrat](assets/fonts/OFL-Montserrat.txt) 与 [Font Awesome 5](assets/fonts/LICENSE-FontAwesome5.txt)。emoji 分类数据取自 [Unicode 17.0](https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt)，采用 [Unicode License V3](assets/UNICODE-LICENSE.txt)。
 
 日常构建不需要重新生成字型。维护时使用 `python3 tools/generate_glance_font.py /path/to/NotoSansSC.ttf`（FontTools 4.61.1、`lv_font_conv` 1.5.3），以及在安装锁定的 LVGL 依赖后运行 `python3 tools/generate_glance_display_fonts.py`。当前 Noto Sans SC 源文件 SHA-256 为 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`。

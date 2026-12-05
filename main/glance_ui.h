@@ -14,7 +14,8 @@ typedef struct {
     uint32_t now_s;
     unsigned selected, count, setting;
     uint8_t low_battery;
-    bool save_failed, private_wake;
+    bool save_failed, resume_on_key;
+    glance_preview_t home_preview;
     glance_settings_t settings;
     glance_notice_t detail;
     glance_call_t call;

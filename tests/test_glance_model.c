@@ -210,15 +210,26 @@ static void test_settings(void)
     for (unsigned i = 0; i < sizeof(limit_sequence); ++i) {
         assert(glance_settings_advance(&prefs, LIMIT) && prefs.limit == limit_sequence[i]);
     }
+    assert(!glance_setting_enabled(&prefs, RINGTONE) && !glance_setting_enabled(&prefs, VOLUME));
+    assert(glance_setting_step(&prefs, SOUND, 1) == BRIGHTNESS);
+    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == SOUND);
+    assert(glance_setting_step(&prefs, SOUND, -1) == OPEN_ABOUT);
+    assert(glance_setting_step(&prefs, OPEN_ABOUT, 1) == SOUND);
+    const glance_settings_t muted = prefs;
+    assert(!glance_settings_advance(&prefs, RINGTONE) && !glance_settings_advance(&prefs, VOLUME));
+    assert(!memcmp(&muted, &prefs, sizeof(prefs)));
+    assert(glance_settings_advance(&prefs, SOUND) && prefs.sound == 1);
+    assert(glance_setting_step(&prefs, SOUND, 1) == RINGTONE);
+    assert(glance_setting_step(&prefs, RINGTONE, 1) == VOLUME);
+    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == VOLUME);
     for (unsigned i = 1; i <= GLANCE_TONE_COUNT; ++i) {
         assert(glance_settings_advance(&prefs, RINGTONE) && prefs.ringtone == i % GLANCE_TONE_COUNT);
     }
-    assert(glance_settings_advance(&prefs, SOUND) && prefs.sound == 1);
     assert(glance_settings_advance(&prefs, SOUND) && prefs.sound == 0);
     assert(glance_settings_advance(&prefs, WAKE) && prefs.wake == 0);
     assert(glance_settings_advance(&prefs, PREVIEW) && prefs.preview == 1);
     const glance_settings_t saved = prefs;
-    assert(!glance_settings_advance(&prefs, PREVIEW_TONE) && !glance_settings_advance(&prefs, PAIR) &&
+    assert(!glance_settings_advance(&prefs, PAIR) &&
            !glance_settings_advance(&prefs, OPEN_ABOUT) && !memcmp(&saved, &prefs, sizeof(saved)));
     prefs.timeout = 99;
     assert(!glance_settings_valid(&prefs));
@@ -230,11 +241,10 @@ static void test_settings_upgrade_and_display(void)
     const uint8_t legacy[] = {1, 30, 40, 0, 1, 2};
     assert(glance_settings_decode(&prefs, legacy, 5) && prefs.ringtone == glance_settings_defaults.ringtone);
     assert(glance_settings_decode(&prefs, legacy, sizeof(legacy)) && !memcmp(&prefs, legacy, sizeof(legacy)));
-    assert(prefs.hide_wake_body == 1 && glance_tone_volume(&prefs) == 75);
-    assert(glance_wake_hides_body(&prefs, true) && !glance_wake_hides_body(&prefs, false));
-    assert(glance_settings_advance(&prefs, HIDE_WAKE_BODY) && !glance_wake_hides_body(&prefs, true));
+    assert(prefs.hide_wake_body == 1 && glance_tone_volume(&prefs) == 100);
+    assert(glance_settings_advance(&prefs, HIDE_WAKE_BODY) && !prefs.hide_wake_body);
 
-    const uint8_t volumes[] = {25, 50, 75};
+    const uint8_t volumes[] = {70, 85, 100};
     for (unsigned i = 0; i < sizeof(volumes); ++i) {
         assert(glance_settings_advance(&prefs, VOLUME) && glance_tone_volume(&prefs) == volumes[i]);
     }
@@ -255,11 +265,31 @@ static void test_settings_upgrade_and_display(void)
     assert(!glance_settings_decode(&prefs, invalid, sizeof(invalid)) && !memcmp(&prefs, current, sizeof(current)));
 }
 
+static void test_home_preview(void)
+{
+    glance_settings_t prefs = glance_settings_defaults;
+    assert(glance_home_preview(&prefs, false, false) == GLANCE_PREVIEW_SOURCE);
+    assert(glance_home_preview(&prefs, true, false) == GLANCE_PREVIEW_PRIVATE);
+    // An explicit reveal shows content even in source-only mode, without changing preferences.
+    assert(glance_home_preview(&prefs, false, true) == GLANCE_PREVIEW_CONTENT);
+    assert(glance_home_preview(&prefs, false, false) == GLANCE_PREVIEW_SOURCE);
+    assert(glance_home_preview(&prefs, true, true) == GLANCE_PREVIEW_PRIVATE);
+
+    assert(glance_settings_advance(&prefs, PREVIEW));
+    assert(glance_home_preview(&prefs, false, false) == GLANCE_PREVIEW_CONTENT);
+    assert(glance_home_preview(&prefs, true, false) == GLANCE_PREVIEW_PRIVATE);
+    assert(glance_settings_advance(&prefs, HIDE_WAKE_BODY));
+    assert(glance_home_preview(&prefs, true, false) == GLANCE_PREVIEW_CONTENT);
+    assert(glance_settings_advance(&prefs, PREVIEW));
+    assert(glance_home_preview(&prefs, true, false) == GLANCE_PREVIEW_SOURCE);
+}
+
 int main(void)
 {
     test_key_wake_after_call();
     test_settings();
     test_settings_upgrade_and_display();
+    test_home_preview();
     inbox_order(); inbox_navigation(); fragments(); text(); emoji_text(); proximity(); battery_warnings(); incoming_call();
     puts("Glance model: PASS");
 }

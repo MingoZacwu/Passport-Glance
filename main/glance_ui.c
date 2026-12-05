@@ -20,7 +20,7 @@ static lv_obj_t *screen, *scroller;
 static enum glance_page shown;
 static uint32_t shown_uid;
 static const char *const settings[SETTING_COUNT] = {
-    [SOUND] = "提示音", [RINGTONE] = "铃声", [VOLUME] = "提示音量", [PREVIEW_TONE] = "试听铃声",
+    [SOUND] = "提示音", [RINGTONE] = "铃声", [VOLUME] = "提示音量",
     [BRIGHTNESS] = "屏幕亮度", [TIMEOUT] = "自动熄屏", [LIMIT] = "保留上限", [WAKE] = "通知亮屏",
     [HIDE_WAKE_BODY] = "亮屏隐藏正文", [PREVIEW] = "首页预览", [PAIR] = "iPhone 配对", [OPEN_ABOUT] = "关于",
 };
@@ -74,23 +74,22 @@ static void right(int x, int y, int w, uint32_t color, const char *s)
 
 static void rule(int y) { block(screen, 16, y, 208, 1, EDGE, 0); }
 
-static void footer_text(const char *left, const char *end)
-{
-    text(16, 287, 130, MUTED, left);
-    right(137, 287, 87, MINT, end);
-}
-
 static void footer(const char *left, const char *end)
 {
     rule(278);
-    footer_text(left, end);
+    if (left) text(16, 287, 104, MUTED, left);
+    if (end) right(120, 287, 104, MINT, end);
 }
 
-static void home_footer(void)
+static void home_footer(const glance_view_t *v, bool hidden)
 {
     rule(255);
+    if (v->resume_on_key) {
+        right(125, 261, 99, MINT, "按键 返回");
+        return;
+    }
     text(16, 261, 111, MUTED, "上下 浏览");
-    right(125, 261, 99, MINT, "OK 详情");
+    if (v->count) right(125, 261, 99, MINT, hidden ? "OK 显示" : "OK 详情");
     text(16, 285, 38, MUTED, "长按");
     label(screen, 57, 290, 13, &lv_font_montserrat_14, MUTED, LV_SYMBOL_UP);
     text(70, 285, 37, MUTED, "清除");
@@ -104,10 +103,18 @@ static void home_footer(void)
 
 #define HEADER_RULE_Y 45
 
-static void heading(const char *title, const char *right_title)
+static void heading(const char *title, bool can_go_back)
 {
-    text(16, 16, 179, WHITE, title);
-    if (*right_title) right(154, 16, 70, MUTED, right_title);
+    text(16, 16, can_go_back ? 158 : 208, WHITE, title);
+    if (can_go_back) {
+        label(screen, 180, 19, 12, &lv_font_montserrat_14, MINT, LV_SYMBOL_LEFT);
+        lv_obj_t *key = block(screen, 196, 17, 28, 19, BG, 4);
+        lv_obj_set_style_border_width(key, 1, 0);
+        lv_obj_set_style_border_color(key, lv_color_hex(MINT), 0);
+        lv_obj_set_style_border_opa(key, LV_OPA_70, 0);
+        lv_obj_t *caption = label(screen, 196, 19, 28, &lv_font_montserrat_14, MINT, "OK");
+        lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+    }
     rule(HEADER_RULE_Y);
 }
 
@@ -268,8 +275,9 @@ static void home(const glance_view_t *v)
     else snprintf(tmp, sizeof(tmp), "—");
     right(151, 65, 65, MUTED, tmp);
     block(screen, 24, 94, 192, 1, EDGE, 0);
+    const bool hidden = v->home_preview == GLANCE_PREVIEW_PRIVATE;
     if (v->count) {
-        const bool preview = v->settings.preview && !v->private_wake;
+        const bool preview = v->home_preview == GLANCE_PREVIEW_CONTENT;
         char clean[GLANCE_BODY * 2];
         if (preview) display_string(clean, sizeof(clean), v->detail.title, true);
         const bool has_title = preview && *clean;
@@ -291,19 +299,19 @@ static void home(const glance_view_t *v)
                 lv_obj_set_height(body, 91);
             }
         } else {
-            text(25, 161, 192, WHITE, v->private_wake ? "自动亮屏不显示正文" : "首页仅显示通知来源");
-            text(25, 193, 192, MINT, "按 OK 查看详情");
+            text(25, 161, 192, WHITE, hidden ? "自动亮屏不显示正文" : "首页仅显示通知来源");
+            if (!v->resume_on_key) text(25, 193, 192, MINT, hidden ? "按 OK 显示正文" : "按 OK 查看详情");
         }
     } else {
         text(25, 133, 192, WHITE, v->link == GLANCE_READY ? "没有新通知" : status(v->link));
         text(25, 188, 192, MUTED, v->link == GLANCE_READY ? "新通知会显示在这里。" : "在配对页查看连接指引。");
     }
-    home_footer();
+    home_footer(v, hidden);
 }
 
 static void detail(const glance_view_t *v, int32_t scroll)
 {
-    heading("通知详情", "");
+    heading("通知详情", true);
     char textbuf[GLANCE_BODY*2];
     icon(16, 66, &v->detail);
     notice_metadata(v, 58, 71, 166);
@@ -324,55 +332,57 @@ static void detail(const glance_view_t *v, int32_t scroll)
     if (*body) label(scroller, 0, y, 198, &glance_font, y ? MUTED : WHITE, body);
     lv_obj_update_layout(scroller);
     lv_obj_scroll_to_y(scroller, scroll, LV_ANIM_OFF);
-    footer("上下 滚动", "长按返回");
+    footer("上下 滚动", NULL);
 }
 
 static void settings_page(const glance_view_t *v)
 {
-    heading("设置", "");
+    heading("设置", true);
     char timeout[24], limit[24];
     if (v->settings.timeout) snprintf(timeout, sizeof(timeout), "%u 秒", v->settings.timeout);
     else snprintf(timeout, sizeof(timeout), "常亮");
     snprintf(limit, sizeof(limit), "%u 条", v->settings.limit);
-    const char *const rings[GLANCE_TONE_COUNT] = {"清脆单音", "双音", "柔和三音"};
+    const char *const rings[GLANCE_TONE_COUNT] = {"松木", "木语", "微光"};
     const char *const levels[GLANCE_BRIGHTNESS_COUNT] = {"低", "中", "高", "最高"};
     const char *values[SETTING_COUNT] = {
         [SOUND] = v->settings.sound ? "开" : "关", [RINGTONE] = rings[v->settings.ringtone],
-        [VOLUME] = levels[v->settings.volume], [PREVIEW_TONE] = "播放", [BRIGHTNESS] = levels[v->settings.brightness],
+        [VOLUME] = levels[v->settings.volume], [BRIGHTNESS] = levels[v->settings.brightness],
         [TIMEOUT] = timeout, [LIMIT] = limit, [WAKE] = v->settings.wake ? "开" : "关",
         [HIDE_WAKE_BODY] = v->settings.hide_wake_body ? "开" : "关",
         [PREVIEW] = v->settings.preview ? "完整" : "仅来源", [PAIR] = ">", [OPEN_ABOUT] = ">",
     };
-    const unsigned first = v->setting >= 6 ? v->setting - 5 : 0;
-    for (unsigned i = first; i < first + 6 && i < SETTING_COUNT; ++i) {
-        int y = 69 + 32*(i-first);
+    enum { VISIBLE_SETTINGS = 7 };
+    const unsigned first = v->setting < VISIBLE_SETTINGS ? 0 : v->setting + 1 - VISIBLE_SETTINGS;
+    for (unsigned i = first; i < first + VISIBLE_SETTINGS && i < SETTING_COUNT; ++i) {
+        int y = 60 + 31*(i-first);
         if (v->setting == i) {
             block(screen, 12, y, 216, 29, PANEL, 6);
             block(screen, 13, y+5, 3, 19, MINT, 1);
         }
-        text(23, y+4, 128, WHITE, settings[i]);
-        right(140, y+4, 77, MINT, values[i]);
+        const bool enabled = glance_setting_enabled(&v->settings, i);
+        text(23, y+4, 128, enabled ? WHITE : 0x829398, settings[i]);
+        right(140, y+4, 77, enabled ? MINT : 0x829398, values[i]);
     }
     footer(v->save_failed ? "保存失败" : "上下 选择",
-           v->setting == PREVIEW_TONE ? "OK 试听" : (v->setting == PAIR || v->setting == OPEN_ABOUT) ? "OK 打开" : "OK 切换");
+           (v->setting == PAIR || v->setting == OPEN_ABOUT) ? "OK 打开" : "OK 切换");
 }
 
 static void pairing(const glance_view_t *v)
 {
     const bool confirm = v->page == CONFIRM;
-    heading(confirm ? "重新配对" : "iPhone 配对", "");
+    heading(confirm ? "重新配对" : "iPhone 配对", true);
     block(screen, 12, 84, 216, 170, PANEL, 12);
     text(24, 96, 192, MINT, confirm ? "清除本机的配对记录？" : status(v->link));
     text(24, 132, 191, WHITE, confirm ? "确认后，请在 iPhone 蓝牙设置中忽略旧设备，然后再次连接。" :
          "在 iPhone 的蓝牙设置连接 Passport-Glance，然后允许共享系统通知。");
-    footer("长按返回", confirm ? "OK 确认" : "OK 重配");
+    footer(NULL, confirm ? "OK 确认" : "OK 重配");
 }
 
 static void finder(const glance_view_t *v)
 {
     const unsigned steps = v->distance.steps;
     const bool connected = v->link == GLANCE_READY || v->link == GLANCE_AUTHORIZE;
-    heading("找手机", "");
+    heading("找手机", true);
     const int card_y = HEADER_RULE_Y + 16;
     block(screen, 12, card_y, 216, 118, PANEL, 10);
     const char *quality = !steps ? (connected ? "等待蓝牙读数" : "手机未连接") :
@@ -389,17 +399,17 @@ static void finder(const glance_view_t *v)
     text(24, card_y + 79, 191, v->distance.trend < 0 ? GOLD : MINT, trend);
     text(17, card_y + 134, 206, MUTED, !connected ? "靠近上次使用的位置，等待 iPhone 重新连接。" :
          "移动几步，停一下再看。\n信号越强，通常越近。\n墙体和人体会影响读数。");
-    footer("距离仅供参考", "长按返回");
+    footer("距离仅供参考", NULL);
 }
 
 static void clear_page(const glance_view_t *v)
 {
-    heading("清除通知", "");
+    heading("清除通知", false);
     char count[24];
     snprintf(count, sizeof(count), "清除全部 %u 条？", v->count);
     text(24, 98, 192, GOLD, count);
     text(24, 137, 192, WHITE, "只清除 Passport 上的通知，不影响 iPhone。");
-    footer("长按取消", "OK 清除");
+    footer("OK 清除", "长按 OK 取消");
 }
 
 static void low_battery(const glance_view_t *v)
@@ -433,7 +443,7 @@ static void low_battery(const glance_view_t *v)
 
 static void about(const glance_view_t *v)
 {
-    heading("关于", "");
+    heading("关于", true);
     block(screen, 15, 61, 210, 195, PANEL, 12);
     block(screen, 32, 77, 26, 3, MINT, 1);
     block(screen, 62, 77, 10, 3, GOLD, 1);
@@ -449,7 +459,6 @@ static void about(const glance_view_t *v)
     lv_obj_t *copy = label(screen, 16, 261, 208, &lv_font_montserrat_14, MUTED,
                           "(C) Zachary Wu\nAll Rights Reserved.");
     lv_obj_set_style_text_align(copy, LV_TEXT_ALIGN_CENTER, 0);
-    right(137, 297, 87, MINT, "长按返回");
 }
 
 static void incoming(const glance_view_t *v)
@@ -510,7 +519,7 @@ static void tool_symbol(int x, int y, unsigned tool, uint32_t ink)
 
 static void toolbox(const glance_view_t *v)
 {
-    heading("工具箱", "");
+    heading("工具箱", true);
     static const char *const names[] = {"找手机", "遥控拍照", "音乐控制"};
     static const char *const descriptions[] = {"看信号，找 iPhone", "iPhone 相机快门", "播放、切歌和音量"};
     for (unsigned i = 0; i < 3; ++i) {
@@ -525,12 +534,12 @@ static void toolbox(const glance_view_t *v)
         text(66, y+5, 128, WHITE, names[i]);
         text(66, y+29, 148, MUTED, descriptions[i]);
     }
-    footer_text("上下选择", "OK 打开");
+    footer("上下 选择", "OK 打开");
 }
 
 static void camera(const glance_view_t *v)
 {
-    heading("遥控拍照", "");
+    heading("遥控拍照", true);
     const uint32_t ink = v->shutter_ready ? MINT : EDGE;
     for (int col = 0; col < 2; ++col) for (int row = 0; row < 2; ++row) {
         const int x = col ? 160 : 64;
@@ -549,7 +558,6 @@ static void camera(const glance_view_t *v)
     centered(23, 223, 194, v->shutter_ready ? MINT : MUTED,
              v->shutter_ready ? "OK 拍照" : connected ? "iPhone 未启用快门" : "未连接 iPhone");
     if (connected && !v->shutter_ready) centered(16, 253, 208, MUTED, "一直未就绪？可重新配对");
-    footer("长按 OK", "返回");
 }
 
 static void media_key(int x, const char *key, const char *caption, bool enabled)
@@ -564,7 +572,7 @@ static void music(const glance_view_t *v)
 {
     const glance_media_t *m = &v->media;
     const unsigned flags = m->ready ? m->commands : 0;
-    heading("音乐控制", "");
+    heading("音乐控制", true);
     block(screen, 14, 61, 212, 107, PANEL, 9);
     char clean[GLANCE_TITLE * 2];
     display_string(clean, sizeof(clean), m->app, true);
@@ -580,7 +588,6 @@ static void music(const glance_view_t *v)
     media_key(159, LV_SYMBOL_DOWN, "下一曲", flags & (1u << MEDIA_NEXT));
     text(18, 246, 109, (flags & (1u << MEDIA_UP)) ? MINT : MUTED, "长按上 音量+");
     right(123, 246, 98, (flags & (1u << MEDIA_DOWN)) ? MINT : MUTED, "长按下 音量-");
-    footer_text("长按 OK", "返回");
 }
 
 void glance_ui_init(void)

@@ -45,6 +45,8 @@ typedef struct { bsp_btn_t key; bsp_btn_ev_t event; } key_event_t;
 static glance_view_t view = {.battery = -1};
 static uint32_t focus_uid;
 static bool focus, dark, notification_wake;
+// Temporary reveal belongs to the focused notice, not the saved preview setting.
+static bool preview_revealed;
 static int64_t last_use;
 static uint8_t backlight_level;
 static enum glance_page before_warning;
@@ -215,11 +217,8 @@ static void tone(void *user)
 {
     bool initialized = false, paused = false;
     int applied_volume = -1;
-    int16_t buf[80];
-    static const struct { uint16_t hz, frames; } sounds[][5] = {
-        {{1120, 2240}},
-        {{880, 1440}, {0, 480}, {1240, 1920}},
-        {{520, 1280}, {0, 320}, {660, 1280}, {0, 320}, {820, 1920}},
+    int16_t buf[GLANCE_TONE_BLOCK];
+    static const struct { uint16_t hz, frames; } alarms[][3] = {
         {{760, 1760}, {0, 640}, {510, 2560}},
         {{880, 2560}, {0, 1120}, {1100, 2560}},
     };
@@ -230,7 +229,7 @@ static void tone(void *user)
         const uint8_t volume = packed >> 8;
         if (request > CALL_TONE || (request == CALL_TONE && !atomic_load(&ring_allowed))) continue;
         if (!initialized) {
-            if (bsp_audio_init() != ESP_OK || bsp_audio_set_format(16000, 16, 1) != ESP_OK) continue;
+            if (bsp_audio_init() != ESP_OK || bsp_audio_set_format(GLANCE_TONE_RATE, 16, 1) != ESP_OK) continue;
             initialized = true;
             ESP_LOGI(TAG, "Audio enabled; internal free=%u largest=%u",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -245,21 +244,30 @@ static void tone(void *user)
             if (bsp_audio_wake() != ESP_OK) continue;
             paused = false;
         }
-        // Short synthesized segments: attack/release ramps and ample clipping headroom.
-        bool ok = true;
-        for (unsigned note = 0; ok && note < 5 && sounds[request][note].frames; ++note) {
-            const unsigned total = sounds[request][note].frames, hz = sounds[request][note].hz;
-            unsigned phase = 0;
-            for (unsigned pos = 0; ok && pos < total; pos += 80) {
-                if (request == CALL_TONE && !atomic_load(&ring_allowed)) { ok = false; break; }
-                for (unsigned j = 0; j < 80; ++j) {
-                    unsigned i = pos + j;
-                    phase = (phase + hz) % 16000;
-                    int triangle = (int)(phase < 8000 ? phase : 16000 - phase) - 4000;
-                    unsigned gain = i < 160 ? i : total - i < 320 ? (total - i)/2 : 160;
-                    buf[j] = hz ? (int16_t)(triangle * (int)gain / 40) : 0;
+        if (request < GLANCE_TONE_COUNT) {
+            for (unsigned pos = 0;;) {
+                const size_t n = glance_chime_render(request, pos, buf, GLANCE_TONE_BLOCK);
+                if (!n || bsp_audio_write(buf, n * sizeof(*buf)) != ESP_OK) break;
+                pos += n;
+            }
+        } else {
+            // Keep the established call and low-battery alert patterns.
+            const unsigned alarm = request - LOW_TONE;
+            bool ok = true;
+            for (unsigned note = 0; ok && note < 3; ++note) {
+                const unsigned total = alarms[alarm][note].frames, hz = alarms[alarm][note].hz;
+                unsigned phase = 0;
+                for (unsigned pos = 0; ok && pos < total; pos += GLANCE_TONE_BLOCK) {
+                    if (request == CALL_TONE && !atomic_load(&ring_allowed)) { ok = false; break; }
+                    for (unsigned j = 0; j < GLANCE_TONE_BLOCK; ++j) {
+                        unsigned i = pos + j;
+                        phase = (phase + hz) % GLANCE_TONE_RATE;
+                        int triangle = (int)(phase < 8000 ? phase : GLANCE_TONE_RATE - phase) - 4000;
+                        unsigned gain = i < 160 ? i : total - i < 320 ? (total - i)/2 : 160;
+                        buf[j] = hz ? (int16_t)(triangle * (int)gain / 40) : 0;
+                    }
+                    ok = bsp_audio_write(buf, sizeof(buf)) == ESP_OK;
                 }
-                ok = bsp_audio_write(buf, sizeof(buf)) == ESP_OK;
             }
         }
         // The last samples may still be in the I2S DMA queue.
@@ -291,7 +299,10 @@ static void light(bool on, bool from_notification)
     glance_ble_screen_visible(on);
     // Keep the panel and BLE connection initialized. Stop the render tick
     // only after the backlight is off, and render before relighting it.
-    if (!on) set_backlight(0);
+    if (!on) {
+        preview_revealed = false;
+        set_backlight(0);
+    }
     if (display_paused != !on && bsp_lvgl_lock(-1)) {
         if (!on) {
             if (lvgl_port_stop() != ESP_OK) ESP_LOGW(TAG, "Could not pause LVGL tick");
@@ -305,17 +316,22 @@ static void light(bool on, bool from_notification)
     }
 }
 
-static void selection(int direction)
+static void selection(int direction, bool reveal)
 {
     lock();
     if (inbox.count) {
         const int selected = focus ? glance_find(&inbox, focus_uid) : -1;
-        const int i = glance_notice_step(inbox.count, selected, direction);
-        focus_uid = inbox.items[i].uid;
-        focus = true;
-        if (direction == 0) {
-            inbox.items[i].unread = false;
-            view.page = DETAIL;
+        // Reveal the notice the user saw, even if the inbox changed since the last draw.
+        const int i = reveal ? (view.count ? glance_find(&inbox, view.detail.uid) : -1) :
+            glance_notice_step(inbox.count, selected, direction);
+        if (i >= 0) {
+            focus_uid = inbox.items[i].uid;
+            focus = true;
+            preview_revealed = reveal;
+            if (direction == 0 && !reveal) {
+                inbox.items[i].unread = false;
+                view.page = DETAIL;
+            }
         }
     }
     unlock();
@@ -352,8 +368,11 @@ static void act(const key_event_t *msg, int *scroll)
         return;
     }
     if (route == GLANCE_KEY_WAKE) { light(true, false); return; }
+    const bool reveal = view.page == HOME && k == BSP_BTN_OK &&
+        glance_home_preview(&config, notification_wake, false) == GLANCE_PREVIEW_PRIVATE;
     if (press) {
-        notification_wake = false;
+        // Keep the preview hidden until the driver's single/double-click event.
+        if (!reveal) notification_wake = false;
         last_use = esp_timer_get_time();
         return;
     }
@@ -366,6 +385,8 @@ static void act(const key_event_t *msg, int *scroll)
         return;
     }
     if (msg->event == BSP_BTN_LONG && view.page == HOME) {
+        notification_wake = false;
+        preview_revealed = false;
         if (k == BSP_BTN_OK) { view.page = SETTINGS; view.setting = 0; view.save_failed = false; }
         else if (k == BSP_BTN_UP) { if (view.count) view.page = CLEAR; }
         else { view.tool = 0; view.page = TOOLBOX; }
@@ -390,25 +411,29 @@ static void act(const key_event_t *msg, int *scroll)
     const int dir = k == BSP_BTN_DOWN ? 1 : -1;
     switch (view.page) {
     case HOME:
-        selection(k == BSP_BTN_OK ? 0 : dir);
+        if (reveal) notification_wake = false;
+        selection(k == BSP_BTN_OK ? 0 : dir, reveal);
         break;
     case DETAIL:
         if (k != BSP_BTN_OK) *scroll += dir;
         break;
     case SETTINGS:
         if (k != BSP_BTN_OK) {
-            view.setting = (view.setting + SETTING_COUNT + dir) % SETTING_COUNT;
+            view.setting = glance_setting_step(&config, view.setting, dir);
             view.save_failed = false;
         } else {
             if (view.setting == PAIR) view.page = PAIRING;
             else if (view.setting == OPEN_ABOUT) view.page = ABOUT;
-            else if (view.setting == PREVIEW_TONE) play(config.ringtone);
             else {
                 glance_settings_t next = config;
                 if (glance_settings_advance(&next, view.setting)) {
                     // The button driver reports two quick taps as one double-click.
                     if (msg->event == BSP_BTN_DOUBLE) glance_settings_advance(&next, view.setting);
-                    view.save_failed = memcmp(&next, &config, sizeof(config)) && !save_settings(&next);
+                    const bool changed_value = memcmp(&next, &config, sizeof(config)) != 0;
+                    view.save_failed = changed_value && !save_settings(&next);
+                    if (changed_value && !view.save_failed && config.sound &&
+                        (view.setting == RINGTONE || view.setting == VOLUME))
+                        play(config.ringtone);
                 }
             }
         }
@@ -447,7 +472,6 @@ static void act(const key_event_t *msg, int *scroll)
 static void snapshot(void)
 {
     view.settings = config;
-    view.private_wake = glance_wake_hides_body(&config, notification_wake);
     lock();
     view.now_s = uptime_s();
     view.link = link;
@@ -461,10 +485,15 @@ static void snapshot(void)
     view.count = inbox.count;
     int idx = focus && !notification_wake ? glance_find(&inbox, focus_uid) : -1;
     if (idx < 0) {
-        if (!notification_wake && view.page == DETAIL) view.page = HOME;
-        if (!notification_wake) focus = false;
+        if (!notification_wake) {
+            if (view.page == DETAIL) view.page = HOME;
+            focus = false;
+            preview_revealed = false;
+        }
         idx = 0;
     }
+    view.resume_on_key = notification_wake && view.page != HOME;
+    view.home_preview = glance_home_preview(&config, notification_wake, preview_revealed);
     view.selected = idx;
     view.detail = idx < inbox.count ? inbox.items[idx] : (glance_notice_t){0};
     unlock();
@@ -521,6 +550,7 @@ void app_main(void)
                 if (idx >= 0 && inbox.items[idx].received_s) {
                     focus_uid = latest_arrival_uid;
                     focus = true;
+                    preview_revealed = false;
                     dirty = true;
                 }
             }
@@ -592,7 +622,7 @@ void app_main(void)
                 snapshot();
                 const enum glance_page page = view.page;
                 if (view.call.token) view.page = INCOMING;
-                else if (notification_wake && view.page != LOW_BATTERY) view.page = HOME;
+                else if (view.resume_on_key && view.page != LOW_BATTERY) view.page = HOME;
                 glance_ui_draw(&view);
                 shown_call = view.call.token;
                 view.page = page;

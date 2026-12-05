@@ -12,6 +12,15 @@
 
 ## Unreleased
 
+## v1.0.1-passport-glance - 2026-12-05
+
+- Give previously paired iPhones a 30-second fast advertising window after Passport starts or an encrypted connection drops, then switch back to power-saving advertising. The iPhone still initiates the connection.
+- When a notification wakes the display with its contents hidden, press OK once to reveal the title and body on the home screen, then press again to open details. This does not change the saved privacy settings.
+- Replace the three notification sounds with Pine, Wood Notes, and Glimmer. Changing the ringtone or volume previews the current sound; when notification sounds are off, both settings are skipped during navigation and their saved values are kept.
+- Expand the font to cover all 6,763 GB2312 Han characters plus selected name characters. Move long-press-OK back hints to page headers and clarify the home-screen action hints.
+
+Build with ESP-IDF 5.5.3 and `./tools/validate.sh --firmware`. Use the verified `Passport-Glance-full.bin` at `0x0` for a complete flash; this may reset saved settings and pairing. See the [project README](../README.md) for setup and controls.
+
 ## v1.0.0-passport-glance - 2026-12-05
 
 First release of Passport Glance, a Bluetooth notification companion for iPhone on FoloToy AI Passport. No companion app, Wi-Fi, or cloud service is required.

@@ -1,6 +1,7 @@
 #include "glance_ble.h"
 #include "glance_tools_ble.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/ble_store.h"
 #include "host/util/util.h"
@@ -18,6 +19,7 @@
 #define FINDER_PERIOD 2
 #define PROC_TIMEOUT 32
 #define PAIR_TIMEOUT 180
+#define FAST_RECONNECT_MS 30000
 #define FLAG_SILENT 1
 #define FLAG_EXISTING 4
 #define CALL_TICKS (120000 / PERIOD_MS)
@@ -40,7 +42,8 @@ static struct {
     enum target target;
     unsigned tick, deadline, failures, bars;
     int rssi_q, last_battery;
-    bool secured, have_rssi, refresh, bonded, locating;
+    bool secured, have_rssi, refresh, bonded, locating, fast_reconnect;
+    int64_t advertising_since, connected_at;
     glance_proximity_t proximity;
     ble_addr_t peer;
     struct queued queue[GLANCE_MAX];
@@ -120,14 +123,21 @@ static void advertise(void)
     // The legacy payload is full (31 bytes); solicit AMS in the scan response.
     struct ble_hs_adv_fields scan = {.name = (const uint8_t *)"Passport-G", .name_len = sizeof("Passport-G") - 1,
         .sol_uuids128 = &glance_ams_uuid, .sol_num_uuids128 = 1};
+    const bool fast = s.bonded && s.fast_reconnect;
+    const bool slow = s.bonded && !fast;
     struct ble_gap_adv_params param = {.conn_mode = BLE_GAP_CONN_MODE_UND,
                                       .disc_mode = BLE_GAP_DISC_MODE_GEN,
-                                      .itvl_min = s.bonded ? 800 : 160,
-                                      .itvl_max = s.bonded ? 1120 : 240};
+                                      .itvl_min = slow ? 800 : 160,
+                                      .itvl_max = slow ? 1120 : 240};
     int rc = ble_gap_adv_set_fields(&fields);
     if (!rc) rc = ble_gap_adv_rsp_set_fields(&scan);
-    if (!rc) rc = ble_gap_adv_start(own_addr, NULL, BLE_HS_FOREVER, &param, gap, NULL);
+    if (!rc) rc = ble_gap_adv_start(own_addr, NULL, fast ? FAST_RECONNECT_MS : BLE_HS_FOREVER, &param, gap, NULL);
     if (rc) ESP_LOGW(TAG, "Advertising: %d", rc);
+    else {
+        s.fast_reconnect = false;
+        s.advertising_since = esp_timer_get_time();
+        ESP_LOGI(TAG, "Advertising: %s", fast ? "fast reconnect" : slow ? "background reconnect" : "pairing");
+    }
 }
 
 static void clear_ancs(void)
@@ -162,7 +172,13 @@ static void subscription_done(enum target target, bool ok)
     if (target == WATCH) discover(ANCS_SVC);
     else if (!ok) stalled();
     else if (target == DATA) subscribe(SOURCE);
-    else { s.phase = READY; s.failures = 0; report(); }
+    else {
+        s.phase = READY;
+        s.failures = 0;
+        ESP_LOGI(TAG, "Notifications ready +%ld ms after BLE connection",
+                 (long)((esp_timer_get_time() - s.connected_at) / 1000));
+        report();
+    }
 }
 
 static int written(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
@@ -517,9 +533,16 @@ static int gap(struct ble_gap_event *ev, void *arg)
     struct ble_gap_conn_desc desc;
     glance_tools_gap(ev);
     switch (ev->type) {
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        // Start the low-rate profile when the bounded fast window expires.
+        if (ev->adv_complete.reason == BLE_HS_ETIMEOUT) advertise();
+        break;
     case BLE_GAP_EVENT_CONNECT:
         if (ev->connect.status) break;
         s.conn = ev->connect.conn_handle;
+        s.connected_at = esp_timer_get_time();
+        ESP_LOGI(TAG, "BLE connected +%ld ms into advertising phase",
+                 (long)((s.connected_at - s.advertising_since) / 1000));
         glance_tools_reset(s.conn);
         s.deadline = s.tick + PAIR_TIMEOUT;
         report();
@@ -527,6 +550,7 @@ static int gap(struct ble_gap_event *ev, void *arg)
         if (rc && rc != BLE_HS_EALREADY) disconnect();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        s.fast_reconnect = s.secured;
         clear_ancs();
         s.conn = BLE_HS_CONN_HANDLE_NONE;
         glance_tools_reset(s.conn);
@@ -539,12 +563,15 @@ static int gap(struct ble_gap_event *ev, void *arg)
         memset(s.chr, 0, sizeof(s.chr));
         refresh_bond();
         report();
+        advertise();
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (ev->enc_change.status || ble_gap_conn_find(s.conn, &desc) || !desc.sec_state.encrypted ||
             (s.bonded && ble_addr_cmp(&s.peer, &desc.peer_id_addr))) { disconnect(); break; }
         if (!s.secured) {
             s.secured = true;
+            ESP_LOGI(TAG, "BLE encrypted +%ld ms after connection",
+                     (long)((esp_timer_get_time() - s.connected_at) / 1000));
             refresh_bond();
             // 45–60 ms, two optional skipped events; iPhone may choose other parameters.
             const struct ble_gap_upd_params savings = {
@@ -589,6 +616,7 @@ static void synchronized(void)
         return;
     }
     refresh_bond();
+    s.fast_reconnect = s.bonded;
     report();
     advertise();
     ble_npl_callout_reset(&timer, ble_npl_time_ms_to_ticks32(PERIOD_MS));
