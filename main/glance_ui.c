@@ -431,16 +431,21 @@ static void low_battery(const glance_view_t *v)
     lv_obj_set_style_text_align(text(52, 271, 136, MINT, "OK 关闭"), LV_TEXT_ALIGN_CENTER, 0);
 }
 
-static void about(void)
+static void about(const glance_view_t *v)
 {
     heading("关于", "");
-    block(screen, 15, 68, 210, 184, PANEL, 12);
-    block(screen, 32, 86, 26, 3, MINT, 1);
-    block(screen, 62, 86, 10, 3, GOLD, 1);
-    label(screen, 31, 101, 175, &glance_display_24, WHITE, "Passport");
-    label(screen, 29, 126, 178, &glance_display_36, MINT, "Glance");
-    block(screen, 32, 176, 176, 1, EDGE, 0);
-    text(26, 188, 194, WHITE, "轻轻一瞥，消息可见。\n你的随身 iPhone 伴侣。");
+    block(screen, 15, 61, 210, 195, PANEL, 12);
+    block(screen, 32, 77, 26, 3, MINT, 1);
+    block(screen, 62, 77, 10, 3, GOLD, 1);
+    label(screen, 31, 92, 175, &glance_display_24, WHITE, "Passport");
+    label(screen, 29, 117, 178, &glance_display_36, MINT, "Glance");
+    if (v->firmware_version && v->firmware_version[0]) {
+        lv_obj_t *version = label(screen, 31, 162, 176, &lv_font_montserrat_14, MUTED, v->firmware_version);
+        lv_label_set_long_mode(version, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        lv_obj_set_height(version, lv_font_get_line_height(&lv_font_montserrat_14));
+    }
+    block(screen, 32, 187, 176, 1, EDGE, 0);
+    text(26, 198, 194, WHITE, "轻轻一瞥，消息可见。\n你的随身 iPhone 伴侣。");
     lv_obj_t *copy = label(screen, 16, 261, 208, &lv_font_montserrat_14, MUTED,
                           "(C) Zachary Wu\nAll Rights Reserved.");
     lv_obj_set_style_text_align(copy, LV_TEXT_ALIGN_CENTER, 0);
@@ -598,7 +603,7 @@ void glance_ui_draw(const glance_view_t *v)
     case LOW_BATTERY: low_battery(v); break;
     case DETAIL: detail(v, scroll); break;
     case SETTINGS: settings_page(v); break;
-    case ABOUT: about(); break;
+    case ABOUT: about(v); break;
     case TOOLBOX: toolbox(v); break;
     case CAMERA: camera(v); break;
     case MUSIC: music(v); break;

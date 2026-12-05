@@ -10,6 +10,21 @@
 
 ## Unreleased
 
+## v1.0.0-passport-glance - 2026-12-05
+
+Passport Glance 首次发布。它将 FoloToy AI Passport 变成 iPhone 的随身蓝牙通知屏，无需安装配套 App，也不依赖 Wi-Fi 或云服务。
+
+- 支持浏览和清除本机缓存的通知，可设置通知自动亮屏时是否隐藏内容。首页会自动切到新通知，按上下键可双向循环浏览。
+- 支持来电提示、仅静音 Passport，以及在 iPhone 提供明确拒接操作时拒接。来电结束后可立即用按键唤醒屏幕。
+- 工具箱支持按蓝牙信号强弱查找已连接的手机、发送相机快门键，以及控制兼容的播放器并查看其共享的曲目信息。
+- 可调提示音量、亮度和熄屏时间。屏幕在自动熄屏前调暗，「关于」页显示当前运行镜像的版本（`v1.0.0`）。
+
+使用 ESP-IDF 5.5.3 运行 `./tools/validate.sh --firmware`。完整刷写时，将已校验的 `Passport-Glance-full.bin` 写入 `0x0`；这可能重置已保存的设置和配对记录。配对和按键操作见[项目 README](../README.md)。
+
+## 继承自上游的记录
+
+以下记录保留自上游基线，不属于本次 Passport Glance 发布说明。
+
 - 加入厂家为优特利 520mAh 电芯生成的 80 字节 CW2017 profile，并实现内容与更新标志检查、写入后校验、规定的重启时序以及有上限的 SOC 就绪等待。
 
 - 扩充环境引导文档：新增乐鑫 Git 服务镜像（`git.espressif.com.cn`）作为中国大陆首选线路，覆盖 ESP-IDF v5.5.3 及其子模块；补充子模块长等待/超时处理、原地修复，以及 `esp32-wifi-lib` 等大仓的按钉死 commit 浅取；提示按仓库残留的 Jihulab `insteadOf` 旧配置；并把官方离线 release 压缩包加入兜底方案（经验来自 `esp-mosaico/esp-mosaico-vibe`）。

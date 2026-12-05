@@ -31,7 +31,7 @@
 | 首页 | 上／下循环浏览，短按 OK 打开详情；亮屏停留在首页时，新通知到达会自动切到该条 |
 | 首页长按 | **上**：清除本机通知（需确认） · **OK**：设置 · **下**：工具箱 |
 | 通知详情 | 上／下滚动，长按 OK 返回 |
-| 设置 | 上／下选项目，短按 OK 循环切换并保存；长按 OK 返回 |
+| 设置 | 上／下选项目，短按 OK 循环切换并保存；长按 OK 返回。进入「关于」可查看当前固件版本 |
 | 工具箱 | 上／下选工具，OK 打开；工具页长按 OK 返回工具箱 |
 
 iPhone 标为静默的通知仍会进入列表；如果已亮屏且正在浏览首页，会显示该条，但它本身不触发响铃或自动亮屏。
@@ -56,7 +56,7 @@ idf.py --version
 ./tools/validate.sh                         # 静态检查、主机测试、固件构建和镜像校验
 ```
 
-构建完成后，完整镜像为 `build/Passport-Glance-full.bin`，对应的 ELF、MAP 与分段镜像在 `build/firmware/<sha256>/`。从 `0x0` 写入完整镜像可能重置 NVS（设置和配对）；如需保留，请按[刷写与数据说明](docs/development/engineering/firmware-layout.zh_CN.md#烧录与已存数据)使用兼容的分段刷写方式。
+构建完成后，完整镜像为 `build/Passport-Glance-full.bin`，对应的 ELF、MAP 与分段镜像在 `build/firmware/<sha256>/`。仓库根目录的 [`version.txt`](version.txt) 决定镜像内嵌版本，设备可在「设置 → 关于」查看。发布记录见[变更日志](docs/CHANGELOG.zh_CN.md)。从 `0x0` 写入完整镜像可能重置 NVS（设置和配对）；如需保留，请按[烧录与已存数据](docs/development/engineering/firmware-layout.zh_CN.md#烧录与已存数据)使用兼容的分段刷写方式。
 
 ## 致谢与许可
 

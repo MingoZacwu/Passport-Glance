@@ -4,6 +4,7 @@
 #include "bsp_button.h"
 #include "bsp_pins.h"
 #include "bsp_display.h"
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -472,6 +473,7 @@ static void snapshot(void)
 void app_main(void)
 {
     app_task = xTaskGetCurrentTaskHandle();
+    view.firmware_version = esp_app_get_description()->version;
     load_settings();
     inbox.limit = config.limit;
     model_lock = xSemaphoreCreateMutex();

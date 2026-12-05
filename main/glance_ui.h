@@ -6,6 +6,7 @@ enum glance_page { HOME, DETAIL, SETTINGS, PAIRING, CONFIRM, FINDER, CLEAR, LOW_
 
 typedef struct {
     enum glance_page page;
+    const char *firmware_version; // Points to the immutable application descriptor.
     glance_link_t link;
     unsigned bars;
     glance_distance_t distance;

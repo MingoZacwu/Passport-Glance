@@ -12,6 +12,21 @@
 
 ## Unreleased
 
+## v1.0.0-passport-glance - 2026-12-05
+
+First release of Passport Glance, a Bluetooth notification companion for iPhone on FoloToy AI Passport. No companion app, Wi-Fi, or cloud service is required.
+
+- Browse and clear locally cached notifications, with privacy controls for notification-triggered screen wakes. The home preview follows new notifications and wraps in both directions.
+- See incoming calls, mute the alert on Passport, and decline when iPhone exposes an explicit reject action. Keys can wake the display immediately after a call ends.
+- Use the toolbox to find a connected phone by signal strength, send a camera shutter key, or control supported music players and view their shared track information.
+- Adjust alert volume, brightness, and screen timeout. The display dims before sleeping, and the About page shows the running image version (`v1.0.0`).
+
+Build with ESP-IDF 5.5.3 and `./tools/validate.sh --firmware`. Use the verified `Passport-Glance-full.bin` at `0x0` for a complete flash; this may reset saved settings and pairing. See the [project README](../README.md) for setup and controls.
+
+## Inherited upstream notes
+
+The entries below are retained from the upstream baseline and are not part of the Passport Glance release notes.
+
 - Added the supplied 80-byte CW2017 profile for the specified 520 mAh cell, including content/update-flag checks, verified writes, the required restart sequence, and bounded SOC-readiness polling.
 
 - Expanded the environment bootstrap document: added Espressif's Git service mirror (`git.espressif.com.cn`) as the preferred mainland-China route for ESP-IDF v5.5.3 and its submodules, documented submodule long-wait/timeout handling, in-place repair, and the pinned-commit shallow fetch for large submodules such as `esp32-wifi-lib`, warned about stale per-repository Jihulab `insteadOf` residue, and added the official offline release archive as a last-resort fallback (learned from `esp-mosaico/esp-mosaico-vibe`).

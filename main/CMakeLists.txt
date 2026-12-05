@@ -4,5 +4,5 @@ idf_component_register(
          "../assets/fonts/glance_font.c"
          "../assets/fonts/glance_display_24.c" "../assets/fonts/glance_display_36.c"
     INCLUDE_DIRS "."
-    REQUIRES bsp bt esp_timer esp_pm nvs_flash
+    REQUIRES bsp bt esp_app_format esp_timer esp_pm nvs_flash
 )
