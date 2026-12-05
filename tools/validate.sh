@@ -65,6 +65,7 @@ run_static_checks() {
     python3 tools/check_repo.py
     python3 tools/check_glyphs.py
     PYTHONDONTWRITEBYTECODE=1 python3 tools/generate_glance_font.py --check
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/generate_glance_broken_link.py --check
 
     actionlint_bin="$(resolve_actionlint)"
     if [[ -n "${actionlint_bin}" ]]; then

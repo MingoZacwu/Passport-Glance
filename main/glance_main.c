@@ -22,7 +22,7 @@
 #include <string.h>
 
 static const char *TAG = "glance";
-enum { LOW_TONE = GLANCE_TONE_COUNT, CALL_TONE };
+enum { LOW_TONE = GLANCE_TONE_DISCONNECT + 1, CALL_TONE };
 static glance_settings_t config;
 static glance_inbox_t inbox;
 static SemaphoreHandle_t model_lock;
@@ -36,7 +36,10 @@ static glance_distance_t distance;
 static glance_media_t media;
 static bool shutter_ready;
 static glance_call_t live_call;
-static atomic_bool ring_allowed;
+// The link state and finder page flag are shared with the NimBLE callback under model_lock.
+static glance_disconnect_t disconnect_alert;
+static bool in_finder, shown_disconnect;
+static atomic_bool ring_allowed, disconnect_sound_allowed;
 static uint32_t ring_token, muted_token, shown_call;
 static glance_key_gesture_t gestures[BSP_BTN_COUNT];
 static bool nvs_ready;
@@ -60,6 +63,25 @@ static void changed(void)
 {
     ++revision;
     xTaskNotifyGive(app_task);
+}
+
+static void cancel_disconnect(void)
+{
+    if (glance_disconnect_dismiss(&disconnect_alert)) {
+        atomic_store(&disconnect_sound_allowed, false);
+        changed();
+    }
+}
+
+void glance_phone_link(bool connected, bool intentional)
+{
+    lock();
+    if (glance_disconnect_link(&disconnect_alert, connected, intentional || in_finder || !config.disconnect_alert,
+                               esp_timer_get_time())) {
+        atomic_store(&disconnect_sound_allowed, false);
+        changed();
+    }
+    unlock();
 }
 
 void glance_link(glance_link_t state, unsigned signal, bool new_session)
@@ -163,6 +185,14 @@ void glance_app_name(const char *app, const char *name)
     unlock();
 }
 
+static bool read_settings(nvs_handle_t h, const char *key, size_t min_len, size_t max_len)
+{
+    uint8_t bytes[sizeof(config)];
+    size_t len = sizeof(bytes);
+    return nvs_get_blob(h, key, bytes, &len) == ESP_OK && len >= min_len && len <= max_len &&
+        glance_settings_decode(&config, bytes, len);
+}
+
 static void load_settings(void)
 {
     nvs_ready = nvs_flash_init() == ESP_OK; // Never erase NVS as an initialization fallback.
@@ -173,15 +203,10 @@ static void load_settings(void)
     }
     nvs_handle_t h;
     if (nvs_open("passport_glance", NVS_READONLY, &h) == ESP_OK) {
-        uint8_t bytes[sizeof(config)];
-        size_t len = sizeof(bytes);
-        const bool current = nvs_get_blob(h, "prefs_v2", bytes, &len) == ESP_OK && len == sizeof(bytes) &&
-            glance_settings_decode(&config, bytes, len);
-        if (!current) {
-            len = sizeof(bytes);
-            if (nvs_get_blob(h, "prefs_v1", bytes, &len) == ESP_OK && (len == 5 || len == 6))
-                glance_settings_decode(&config, bytes, len);
-        }
+        const size_t v2_size = offsetof(glance_settings_t, disconnect_alert);
+        if (!read_settings(h, "prefs_v3", sizeof(config), sizeof(config)) &&
+            !read_settings(h, "prefs_v2", v2_size, v2_size))
+            read_settings(h, "prefs_v1", 5, 6);
         nvs_close(h);
     }
 }
@@ -190,17 +215,18 @@ static bool save_settings(const glance_settings_t *next)
 {
     nvs_handle_t h;
     if (!nvs_ready || nvs_open("passport_glance", NVS_READWRITE, &h) != ESP_OK) return false;
-    bool ok = nvs_set_blob(h, "prefs_v2", next, sizeof(*next)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    bool ok = nvs_set_blob(h, "prefs_v3", next, sizeof(*next)) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     if (ok) {
+        lock();
         const bool limit_changed = config.limit != next->limit;
         config = *next;
+        if (!config.disconnect_alert) cancel_disconnect();
         if (limit_changed) {
-            lock();
             glance_limit(&inbox, config.limit);
             changed();
-            unlock();
         }
+        unlock();
     }
     return ok;
 }
@@ -227,7 +253,8 @@ static void tone(void *user)
         xTaskNotifyWait(0, UINT32_MAX, &packed, portMAX_DELAY);
         const unsigned request = packed & UINT8_MAX;
         const uint8_t volume = packed >> 8;
-        if (request > CALL_TONE || (request == CALL_TONE && !atomic_load(&ring_allowed))) continue;
+        if (request > CALL_TONE || (request == CALL_TONE && !atomic_load(&ring_allowed)) ||
+            (request == GLANCE_TONE_DISCONNECT && !atomic_load(&disconnect_sound_allowed))) continue;
         if (!initialized) {
             if (bsp_audio_init() != ESP_OK || bsp_audio_set_format(GLANCE_TONE_RATE, 16, 1) != ESP_OK) continue;
             initialized = true;
@@ -244,8 +271,9 @@ static void tone(void *user)
             if (bsp_audio_wake() != ESP_OK) continue;
             paused = false;
         }
-        if (request < GLANCE_TONE_COUNT) {
+        if (request < LOW_TONE) {
             for (unsigned pos = 0;;) {
+                if (request == GLANCE_TONE_DISCONNECT && !atomic_load(&disconnect_sound_allowed)) break;
                 const size_t n = glance_chime_render(request, pos, buf, GLANCE_TONE_BLOCK);
                 if (!n || bsp_audio_write(buf, n * sizeof(*buf)) != ESP_OK) break;
                 pos += n;
@@ -356,7 +384,7 @@ static void act(const key_event_t *msg, int *scroll)
     unlock();
     const bool press = msg->event == BSP_BTN_PRESS;
     const glance_key_route_t route = glance_key_route(&gestures[k], press, dark,
-        notification_wake && view.page != HOME, active_token, shown_call);
+        notification_wake && view.page != HOME, active_token, shown_call, shown_disconnect);
     if (route == GLANCE_KEY_IGNORE) return;
     if (route == GLANCE_KEY_CALL) {
         if (k == BSP_BTN_OK && msg->event == BSP_BTN_CLICK) {
@@ -368,6 +396,15 @@ static void act(const key_event_t *msg, int *scroll)
         return;
     }
     if (route == GLANCE_KEY_WAKE) { light(true, false); return; }
+    if (route == GLANCE_KEY_DISCONNECT) {
+        last_use = esp_timer_get_time();
+        if (k == BSP_BTN_OK && (msg->event == BSP_BTN_CLICK || msg->event == BSP_BTN_LONG || msg->event == BSP_BTN_DOUBLE)) {
+            lock();
+            if (disconnect_alert.phase == GLANCE_LOSS_VISIBLE) cancel_disconnect();
+            unlock();
+        }
+        return;
+    }
     const bool reveal = view.page == HOME && k == BSP_BTN_OK &&
         glance_home_preview(&config, notification_wake, false) == GLANCE_PREVIEW_PRIVATE;
     if (press) {
@@ -464,12 +501,12 @@ static void act(const key_event_t *msg, int *scroll)
         unlock();
         if (supported) glance_tools_command(command);
         break;
-    case FINDER: case LOW_BATTERY: case ABOUT: case INCOMING:
+    case FINDER: case LOW_BATTERY: case ABOUT: case INCOMING: case DISCONNECTED:
         break;
     }
 }
 
-static void snapshot(void)
+static bool snapshot(void)
 {
     view.settings = config;
     lock();
@@ -496,7 +533,21 @@ static void snapshot(void)
     view.home_preview = glance_home_preview(&config, notification_wake, preview_revealed);
     view.selected = idx;
     view.detail = idx < inbox.count ? inbox.items[idx] : (glance_notice_t){0};
+    const bool show_disconnect = disconnect_alert.phase == GLANCE_LOSS_VISIBLE;
     unlock();
+    return show_disconnect;
+}
+
+static TickType_t app_wait(int64_t battery_due)
+{
+    if (!dark) return pdMS_TO_TICKS(100);
+    int64_t deadline = battery_due;
+    lock();
+    if (disconnect_alert.phase == GLANCE_LOSS_PENDING && !live_call.token && view.page != LOW_BATTERY &&
+        disconnect_alert.deadline_us < deadline) deadline = disconnect_alert.deadline_us;
+    unlock();
+    const int64_t remaining = deadline - esp_timer_get_time();
+    return remaining > 0 ? pdMS_TO_TICKS((remaining + 999) / 1000) : 0;
 }
 
 void app_main(void)
@@ -529,9 +580,7 @@ void app_main(void)
     while (true) {
         key_event_t msg;
         int scroll = 0;
-        const int64_t remaining = battery_due - esp_timer_get_time();
-        TickType_t wait = dark ? (remaining > 0 ? pdMS_TO_TICKS((remaining + 999) / 1000) : 0) : pdMS_TO_TICKS(100);
-        if (uxQueueMessagesWaiting(keys) == 0) ulTaskNotifyTake(pdTRUE, wait);
+        if (uxQueueMessagesWaiting(keys) == 0) ulTaskNotifyTake(pdTRUE, app_wait(battery_due));
         if (xQueueReceive(keys, &msg, 0) == pdPASS) {
             bool was_dark = dark;
             act(&msg, &scroll);
@@ -540,6 +589,8 @@ void app_main(void)
         }
         int64_t now = esp_timer_get_time();
         lock();
+        in_finder = view.page == FINDER || (view.page == LOW_BATTERY && before_warning == FINDER);
+        if (in_finder) cancel_disconnect();
         unsigned new_rev = revision, new_alarm = alerts;
         bool has_notice = inbox.count != 0;
         const uint32_t call_token = live_call.token;
@@ -604,6 +655,18 @@ void app_main(void)
             }
             battery_due = now + 30000000;
         }
+        lock();
+        const bool show_disconnect = glance_disconnect_present(&disconnect_alert,
+            !live_call.token && view.page != LOW_BATTERY, esp_timer_get_time());
+        const bool sound_disconnect = show_disconnect && glance_disconnect_sound_enabled(&config);
+        if (show_disconnect) atomic_store(&disconnect_sound_allowed, sound_disconnect);
+        unlock();
+        if (show_disconnect) {
+            if (dark) restore_backlight = true;
+            light(true, false);
+            if (sound_disconnect) play(GLANCE_TONE_DISCONNECT);
+            dirty = true;
+        }
         if (!dark && !call_token && (view.page == HOME || view.page == DETAIL) && view.detail.received_s) {
             const uint32_t received = view.detail.received_s;
             dirty |= (uptime_s() - received) / 60 != (view.now_s - received) / 60;
@@ -619,12 +682,14 @@ void app_main(void)
         glance_tools_enable(tool);
         if (!dark && (dirty || scroll || restore_backlight) && bsp_lvgl_lock(50)) {
             if (dirty) {
-                snapshot();
+                const bool show_disconnect = snapshot();
                 const enum glance_page page = view.page;
                 if (view.call.token) view.page = INCOMING;
+                else if (show_disconnect && page != LOW_BATTERY) view.page = DISCONNECTED;
                 else if (view.resume_on_key && view.page != LOW_BATTERY) view.page = HOME;
                 glance_ui_draw(&view);
                 shown_call = view.call.token;
+                shown_disconnect = view.page == DISCONNECTED;
                 view.page = page;
             }
             if (scroll) glance_ui_scroll(scroll);

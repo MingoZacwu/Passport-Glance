@@ -21,7 +21,6 @@
 #define PAIR_TIMEOUT 180
 #define FAST_RECONNECT_MS 30000
 #define FLAG_SILENT 1
-#define FLAG_EXISTING 4
 #define CALL_TICKS (120000 / PERIOD_MS)
 #define BAS_LEVEL 0x2a19
 static const char *TAG = "glance_ble";
@@ -42,8 +41,8 @@ static struct {
     enum target target;
     unsigned tick, deadline, failures, bars;
     int rssi_q, last_battery;
-    bool secured, have_rssi, refresh, bonded, locating, fast_reconnect;
-    int64_t advertising_since, connected_at;
+    bool secured, have_rssi, refresh, bonded, locating, fast_reconnect, repairing;
+    int64_t advertising_since, connected_at, source_ready_at;
     glance_proximity_t proximity;
     ble_addr_t peer;
     struct queued queue[GLANCE_MAX];
@@ -173,10 +172,11 @@ static void subscription_done(enum target target, bool ok)
     else if (!ok) stalled();
     else if (target == DATA) subscribe(SOURCE);
     else {
+        s.source_ready_at = esp_timer_get_time();
         s.phase = READY;
         s.failures = 0;
         ESP_LOGI(TAG, "Notifications ready +%ld ms after BLE connection",
-                 (long)((esp_timer_get_time() - s.connected_at) / 1000));
+                 (long)((s.source_ready_at - s.connected_at) / 1000));
         report();
     }
 }
@@ -274,10 +274,13 @@ static void from_source(const uint8_t data[8])
 {
     uint32_t uid = data[4] | ((uint32_t)data[5] << 8) | ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
     if (data[0] > 2) return;
+    const bool added = data[0] == 0;
+    const bool existing = added && glance_ancs_is_history(data[1], s.phase == READY,
+                                                         esp_timer_get_time() - s.source_ready_at);
     pending_remove(uid);
     if (s.call.token && s.call.uid == uid && (data[0] == 2 || data[2] != GLANCE_INCOMING_CALL)) end_call();
     if (data[0] != 2 && data[2] == GLANCE_INCOMING_CALL) {
-        if (data[0] == 0 && !(data[1] & FLAG_EXISTING) && (!s.call.token || s.call.uid != uid)) {
+        if (added && !existing && (!s.call.token || s.call.uid != uid)) {
             if (!++s.call_serial) ++s.call_serial;
             s.call = (glance_call_t){.token = s.call_serial, .uid = uid};
             glance_tools_enable(TOOLS_OFF);
@@ -300,8 +303,6 @@ static void from_source(const uint8_t data[8])
         if (s.request == 1 && s.uid == uid) s.removed = true;
         glance_gone(uid);
     } else {
-        const bool existing = (data[1] & FLAG_EXISTING) != 0;
-        const bool added = data[0] == 0;
         glance_arrived(uid, data[2], added, added && !(data[1] & FLAG_SILENT) && !existing, existing);
         if (s.count == GLANCE_MAX) --s.count;
         memmove(s.queue + 1, s.queue, s.count++ * sizeof(s.queue[0]));
@@ -475,6 +476,8 @@ static void poll(struct ble_npl_event *ev)
 {
     ++s.tick;
     if (atomic_exchange(&repair, false)) {
+        s.repairing = s.conn != BLE_HS_CONN_HANDLE_NONE;
+        glance_phone_link(false, true);
         if (s.bonded && ble_store_util_delete_peer(&s.peer)) ESP_LOGW(TAG, "Could not clear Passport bond");
         refresh_bond();
         disconnect();
@@ -550,6 +553,8 @@ static int gap(struct ble_gap_event *ev, void *arg)
         if (rc && rc != BLE_HS_EALREADY) disconnect();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        glance_phone_link(false, s.repairing);
+        s.repairing = false;
         s.fast_reconnect = s.secured;
         clear_ancs();
         s.conn = BLE_HS_CONN_HANDLE_NONE;
@@ -566,10 +571,12 @@ static int gap(struct ble_gap_event *ev, void *arg)
         advertise();
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
+        if (s.repairing) break;
         if (ev->enc_change.status || ble_gap_conn_find(s.conn, &desc) || !desc.sec_state.encrypted ||
             (s.bonded && ble_addr_cmp(&s.peer, &desc.peer_id_addr))) { disconnect(); break; }
         if (!s.secured) {
             s.secured = true;
+            glance_phone_link(true, false);
             ESP_LOGI(TAG, "BLE encrypted +%ld ms after connection",
                      (long)((esp_timer_get_time() - s.connected_at) / 1000));
             refresh_bond();
@@ -625,6 +632,8 @@ static void synchronized(void)
 static void host_reset(int reason)
 {
     ble_npl_callout_stop(&timer);
+    glance_phone_link(false, s.repairing);
+    s.repairing = false;
     s.conn = BLE_HS_CONN_HANDLE_NONE;
     glance_tools_reset(s.conn);
     s.bars = s.failures = 0;

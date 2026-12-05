@@ -6,6 +6,7 @@
 LV_FONT_DECLARE(glance_font);
 LV_FONT_DECLARE(glance_display_24);
 LV_FONT_DECLARE(glance_display_36);
+extern const lv_image_dsc_t glance_broken_link;
 #define BG 0x09171F
 #define PANEL 0x142932
 #define EDGE 0x354B54
@@ -20,7 +21,8 @@ static lv_obj_t *screen, *scroller;
 static enum glance_page shown;
 static uint32_t shown_uid;
 static const char *const settings[SETTING_COUNT] = {
-    [SOUND] = "提示音", [RINGTONE] = "铃声", [VOLUME] = "提示音量",
+    [SOUND] = "静音模式", [RINGTONE] = "铃声", [VOLUME] = "提示音量",
+    [DISCONNECT_ALERT] = "断连提醒", [DISCONNECT_SOUND] = "断连提示音",
     [BRIGHTNESS] = "屏幕亮度", [TIMEOUT] = "自动熄屏", [LIMIT] = "保留上限", [WAKE] = "通知亮屏",
     [HIDE_WAKE_BODY] = "亮屏隐藏正文", [PREVIEW] = "首页预览", [PAIR] = "iPhone 配对", [OPEN_ABOUT] = "关于",
 };
@@ -345,8 +347,10 @@ static void settings_page(const glance_view_t *v)
     const char *const rings[GLANCE_TONE_COUNT] = {"松木", "木语", "微光"};
     const char *const levels[GLANCE_BRIGHTNESS_COUNT] = {"低", "中", "高", "最高"};
     const char *values[SETTING_COUNT] = {
-        [SOUND] = v->settings.sound ? "开" : "关", [RINGTONE] = rings[v->settings.ringtone],
+        [SOUND] = v->settings.sound ? "关" : "开", [RINGTONE] = rings[v->settings.ringtone],
         [VOLUME] = levels[v->settings.volume], [BRIGHTNESS] = levels[v->settings.brightness],
+        [DISCONNECT_ALERT] = v->settings.disconnect_alert ? "开" : "关",
+        [DISCONNECT_SOUND] = v->settings.disconnect_sound ? "开" : "关",
         [TIMEOUT] = timeout, [LIMIT] = limit, [WAKE] = v->settings.wake ? "开" : "关",
         [HIDE_WAKE_BODY] = v->settings.hide_wake_body ? "开" : "关",
         [PREVIEW] = v->settings.preview ? "完整" : "仅来源", [PAIR] = ">", [OPEN_ABOUT] = ">",
@@ -412,6 +416,13 @@ static void clear_page(const glance_view_t *v)
     footer("OK 清除", "长按 OK 取消");
 }
 
+static void alert_close_button(void)
+{
+    block(screen, 52, 265, 136, 35, EDGE, 8);
+    block(screen, 53, 266, 134, 33, BG, 7);
+    lv_obj_set_style_text_align(text(52, 271, 136, MINT, "OK 关闭"), LV_TEXT_ALIGN_CENTER, 0);
+}
+
 static void low_battery(const glance_view_t *v)
 {
     int soc = v->battery < 0 ? v->low_battery : v->battery;
@@ -436,9 +447,26 @@ static void low_battery(const glance_view_t *v)
     lv_obj_set_style_text_align(label(screen, 64, 68, 112, &glance_display_36, WHITE, pct), LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_align(text(20, 172, 200, WHITE, v->low_battery == 10 ? "电量很低" : "电量低"), LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_align(text(20, 210, 200, MUTED, v->low_battery == 10 ? "请尽快充电" : "请连接充电线"), LV_TEXT_ALIGN_CENTER, 0);
-    block(screen, 52, 265, 136, 35, EDGE, 8);
-    block(screen, 53, 266, 134, 33, BG, 7);
-    lv_obj_set_style_text_align(text(52, 271, 136, MINT, "OK 关闭"), LV_TEXT_ALIGN_CENTER, 0);
+    alert_close_button();
+}
+
+static void draw_broken_link(lv_event_t *e)
+{
+    lv_area_t area;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &area);
+    lv_draw_image_dsc_t image;
+    lv_draw_image_dsc_init(&image);
+    image.src = &glance_broken_link;
+    image.recolor = lv_color_hex(GOLD); // Tint the A8 coverage mask at native size.
+    lv_draw_image(lv_event_get_layer(e), &image, &area);
+}
+
+static void disconnected(void)
+{
+    lv_obj_t *icon = block(screen, 84, 74, glance_broken_link.header.w, glance_broken_link.header.h, BG, 0);
+    lv_obj_add_event_cb(icon, draw_broken_link, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_set_style_text_align(text(20, 164, 200, WHITE, "iPhone 已断开"), LV_TEXT_ALIGN_CENTER, 0);
+    alert_close_button();
 }
 
 static void about(const glance_view_t *v)
@@ -608,6 +636,7 @@ void glance_ui_draw(const glance_view_t *v)
     case HOME: home(v); break;
     case CLEAR: clear_page(v); break;
     case LOW_BATTERY: low_battery(v); break;
+    case DISCONNECTED: disconnected(); break;
     case DETAIL: detail(v, scroll); break;
     case SETTINGS: settings_page(v); break;
     case ABOUT: about(v); break;

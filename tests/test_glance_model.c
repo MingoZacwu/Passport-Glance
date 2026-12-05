@@ -3,6 +3,23 @@
 #include <stdio.h>
 #include <string.h>
 
+static void ancs_initial_sync(void)
+{
+    // Notification Source can send additions before the subscribe write is acknowledged.
+    assert(glance_ancs_is_history(0, false, 10 * GLANCE_ANCS_SYNC_US));
+    assert(glance_ancs_is_history(0, true, 0));
+    assert(glance_ancs_is_history(0, true, GLANCE_ANCS_SYNC_US - 1));
+    assert(!glance_ancs_is_history(0, true, GLANCE_ANCS_SYNC_US));
+    assert(!glance_ancs_is_history(0, true, 10 * GLANCE_ANCS_SYNC_US));
+    // ANCS-marked history stays quiet even outside the fallback window.
+    assert(glance_ancs_is_history(GLANCE_ANCS_PRE_EXISTING, true, 10 * GLANCE_ANCS_SYNC_US));
+    // Other bits (Important, Negative Action) don't make an event historical.
+    assert(!glance_ancs_is_history(0x02 | GLANCE_ANCS_NEGATIVE, true, GLANCE_ANCS_SYNC_US));
+    // A fresh subscription re-arms the window, regardless of time since the last one.
+    assert(glance_ancs_is_history(0, false, 100 * GLANCE_ANCS_SYNC_US));
+    assert(glance_ancs_is_history(0, true, 1));
+}
+
 static void inbox_navigation(void)
 {
     assert(glance_notice_step(0, -1, 1) == -1);
@@ -165,37 +182,91 @@ static void incoming_call(void)
     assert(!glance_call_can_decline(&call, 9));
 }
 
+static void test_disconnect(void)
+{
+    glance_disconnect_t loss = {0};
+    const int64_t delay = GLANCE_DISCONNECT_DELAY_US;
+    // Offline at startup and an unverified connection that never encrypted do not alert.
+    assert(!glance_disconnect_link(&loss, false, false, 0));
+    assert(!glance_disconnect_present(&loss, true, delay));
+    assert(glance_disconnect_link(&loss, true, false, delay));
+
+    assert(glance_disconnect_link(&loss, false, false, 2 * delay));
+    assert(!glance_disconnect_present(&loss, true, 3 * delay - 1));
+    // A quick reconnect cancels the pending alarm, even if notifications are not ready.
+    assert(glance_disconnect_link(&loss, true, false, 3 * delay - 1));
+    assert(!glance_disconnect_present(&loss, true, 3 * delay));
+
+    assert(glance_disconnect_link(&loss, false, false, 4 * delay));
+    assert(!glance_disconnect_link(&loss, false, false, 5 * delay - 1)); // Not another loss.
+    assert(!glance_disconnect_present(&loss, false, 5 * delay)); // Respect a higher priority alert.
+    assert(glance_disconnect_present(&loss, true, 5 * delay));
+    assert(loss.phase == GLANCE_LOSS_VISIBLE && !glance_disconnect_present(&loss, true, 6 * delay));
+    assert(glance_disconnect_link(&loss, true, false, 6 * delay) && loss.phase == GLANCE_ONLINE);
+
+    // Finder, settings off, or deliberate re-pair suppress the entire outage, not just its timer.
+    assert(glance_disconnect_link(&loss, false, true, 7 * delay));
+    assert(!glance_disconnect_link(&loss, false, false, 8 * delay));
+    assert(!glance_disconnect_present(&loss, true, 9 * delay));
+    assert(glance_disconnect_link(&loss, true, true, 9 * delay));
+    assert(!glance_disconnect_dismiss(&loss)); // Entering the finder while online still tracks the link.
+    assert(glance_disconnect_link(&loss, false, false, 10 * delay));
+    assert(glance_disconnect_dismiss(&loss)); // Enter finder or turn off the master while pending.
+    assert(!glance_disconnect_present(&loss, true, 11 * delay));
+    assert(glance_disconnect_link(&loss, true, false, 12 * delay));
+    assert(glance_disconnect_link(&loss, false, false, 13 * delay));
+    assert(glance_disconnect_present(&loss, true, 14 * delay));
+    assert(glance_disconnect_dismiss(&loss)); // OK; stays dismissed until another verified connection.
+    assert(!glance_disconnect_present(&loss, true, 15 * delay));
+    assert(!glance_disconnect_link(&loss, false, false, 16 * delay));
+}
+
 static void test_key_wake_after_call(void)
 {
     glance_key_gesture_t key = {0};
     // An ordinary auto-off consumes the wake gesture, not the next press.
-    assert(glance_key_route(&key, false, true, false, 0, 0) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, true, true, false, 0, 0) == GLANCE_KEY_WAKE);
-    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, true, false, false, 0, 0) == GLANCE_KEY_PAGE);
-    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, true, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, true, false, 0, 0, false) == GLANCE_KEY_WAKE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
 
     // An incoming call woke the screen. A long press can go to that call.
-    assert(glance_key_route(&key, true, false, false, 11, 11) == GLANCE_KEY_CALL);
-    assert(glance_key_route(&key, false, false, false, 11, 11) == GLANCE_KEY_CALL);
+    assert(glance_key_route(&key, true, false, false, 11, 11, false) == GLANCE_KEY_CALL);
+    assert(glance_key_route(&key, false, false, false, 11, 11, false) == GLANCE_KEY_CALL);
     // Rejection ends the call and restores darkness without a new LVGL frame.
-    assert(glance_key_route(&key, false, true, false, 0, 11) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, true, true, false, 0, 11) == GLANCE_KEY_WAKE);
-    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, true, false, false, 0, 0) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, true, false, 0, 11, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, true, false, 0, 11, false) == GLANCE_KEY_WAKE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
 
     // Never send a held key to a replacement call or to an underlying page.
-    assert(glance_key_route(&key, true, false, false, 11, 11) == GLANCE_KEY_CALL);
-    assert(glance_key_route(&key, false, false, false, 12, 12) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, true, false, false, 12, 11) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, false, false, false, 12, 12) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, true, false, false, 0, 12) == GLANCE_KEY_IGNORE);
-    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 11, 11, false) == GLANCE_KEY_CALL);
+    assert(glance_key_route(&key, false, false, false, 12, 12, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 12, 11, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, false, false, false, 12, 12, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 12, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
 
     // Returning from a notification overlay only restores the prior tool page.
-    assert(glance_key_route(&key, true, false, true, 0, 0) == GLANCE_KEY_PAGE);
-    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, true, 0, 0, false) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+}
+
+static void test_disconnect_keys(void)
+{
+    glance_key_gesture_t key = {0};
+    assert(glance_key_route(&key, true, false, false, 0, 0, true) == GLANCE_KEY_DISCONNECT);
+    assert(glance_key_route(&key, false, false, false, 0, 0, true) == GLANCE_KEY_DISCONNECT);
+    // The click must not leak into the previous page if reconnect closed the alert mid-gesture.
+    assert(glance_key_route(&key, true, false, false, 0, 0, true) == GLANCE_KEY_DISCONNECT);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, true) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, true, false, 0, 0, true) == GLANCE_KEY_WAKE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, true) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 1, 0, true) == GLANCE_KEY_IGNORE);
 }
 
 static void test_settings(void)
@@ -211,8 +282,10 @@ static void test_settings(void)
         assert(glance_settings_advance(&prefs, LIMIT) && prefs.limit == limit_sequence[i]);
     }
     assert(!glance_setting_enabled(&prefs, RINGTONE) && !glance_setting_enabled(&prefs, VOLUME));
-    assert(glance_setting_step(&prefs, SOUND, 1) == BRIGHTNESS);
-    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == SOUND);
+    assert(glance_setting_step(&prefs, SOUND, 1) == DISCONNECT_ALERT);
+    assert(glance_setting_step(&prefs, DISCONNECT_ALERT, -1) == SOUND);
+    assert(glance_setting_step(&prefs, DISCONNECT_ALERT, 1) == BRIGHTNESS);
+    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == DISCONNECT_ALERT);
     assert(glance_setting_step(&prefs, SOUND, -1) == OPEN_ABOUT);
     assert(glance_setting_step(&prefs, OPEN_ABOUT, 1) == SOUND);
     const glance_settings_t muted = prefs;
@@ -221,7 +294,7 @@ static void test_settings(void)
     assert(glance_settings_advance(&prefs, SOUND) && prefs.sound == 1);
     assert(glance_setting_step(&prefs, SOUND, 1) == RINGTONE);
     assert(glance_setting_step(&prefs, RINGTONE, 1) == VOLUME);
-    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == VOLUME);
+    assert(glance_setting_step(&prefs, DISCONNECT_ALERT, -1) == VOLUME);
     for (unsigned i = 1; i <= GLANCE_TONE_COUNT; ++i) {
         assert(glance_settings_advance(&prefs, RINGTONE) && prefs.ringtone == i % GLANCE_TONE_COUNT);
     }
@@ -233,6 +306,33 @@ static void test_settings(void)
            !glance_settings_advance(&prefs, OPEN_ABOUT) && !memcmp(&saved, &prefs, sizeof(saved)));
     prefs.timeout = 99;
     assert(!glance_settings_valid(&prefs));
+}
+
+static void test_disconnect_settings(void)
+{
+    glance_settings_t prefs = glance_settings_defaults;
+    assert(prefs.disconnect_alert && !prefs.disconnect_sound && !prefs.sound);
+    assert(!glance_setting_enabled(&prefs, DISCONNECT_SOUND));
+    assert(!glance_settings_advance(&prefs, DISCONNECT_SOUND));
+    assert(glance_settings_advance(&prefs, SOUND));
+    assert(glance_setting_enabled(&prefs, DISCONNECT_SOUND));
+    assert(glance_setting_step(&prefs, DISCONNECT_ALERT, 1) == DISCONNECT_SOUND);
+    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == DISCONNECT_SOUND);
+    assert(glance_settings_advance(&prefs, DISCONNECT_SOUND) && glance_disconnect_sound_enabled(&prefs));
+    // Muting suppresses audio and locks its row, without changing the visual alert or the saved choice.
+    assert(glance_settings_advance(&prefs, SOUND));
+    assert(prefs.disconnect_alert && prefs.disconnect_sound && !glance_disconnect_sound_enabled(&prefs));
+    assert(!glance_setting_enabled(&prefs, DISCONNECT_SOUND));
+    assert(!glance_settings_advance(&prefs, DISCONNECT_SOUND));
+    assert(glance_settings_advance(&prefs, SOUND) && glance_disconnect_sound_enabled(&prefs));
+    // Turning the disconnect alert off independently also locks the row.
+    assert(glance_settings_advance(&prefs, DISCONNECT_ALERT));
+    assert(!glance_setting_enabled(&prefs, DISCONNECT_SOUND));
+    assert(!glance_settings_advance(&prefs, DISCONNECT_SOUND));
+    assert(prefs.disconnect_sound && !glance_disconnect_sound_enabled(&prefs));
+    assert(glance_setting_step(&prefs, DISCONNECT_ALERT, 1) == BRIGHTNESS);
+    assert(glance_setting_step(&prefs, BRIGHTNESS, -1) == DISCONNECT_ALERT);
+    assert(glance_settings_advance(&prefs, DISCONNECT_ALERT) && glance_disconnect_sound_enabled(&prefs));
 }
 
 static void test_settings_upgrade_and_display(void)
@@ -258,11 +358,17 @@ static void test_settings_upgrade_and_display(void)
         assert(glance_screen_level(&prefs, 10, 10000000) == 0);
         assert(glance_screen_level(&prefs, 10, 0) == levels[i]); // Activity restores normal level
     }
-    const uint8_t current[] = {1, 60, 10, 1, 0, 1, 0, 1, 3};
+    const uint8_t v2[] = {1, 60, 10, 1, 0, 1, 0, 1, 3};
+    assert(glance_settings_decode(&prefs, v2, sizeof(v2)) && !memcmp(&prefs, v2, sizeof(v2)));
+    assert(prefs.disconnect_alert && !prefs.disconnect_sound);
+    const uint8_t current[] = {1, 60, 10, 1, 0, 1, 0, 1, 3, 0, 1};
     assert(glance_settings_decode(&prefs, current, sizeof(current)) && !memcmp(&prefs, current, sizeof(current)));
     assert(!glance_settings_decode(&prefs, current, 8) && !memcmp(&prefs, current, sizeof(current)));
+    assert(!glance_settings_decode(&prefs, current, 10) && !memcmp(&prefs, current, sizeof(current)));
     const uint8_t invalid[] = {1, 60, 10, 1, 0, 1, 0, 1, 4};
     assert(!glance_settings_decode(&prefs, invalid, sizeof(invalid)) && !memcmp(&prefs, current, sizeof(current)));
+    const uint8_t invalid_v3[] = {1, 60, 10, 1, 0, 1, 0, 1, 3, 0, 2};
+    assert(!glance_settings_decode(&prefs, invalid_v3, sizeof(invalid_v3)) && !memcmp(&prefs, current, sizeof(current)));
 }
 
 static void test_home_preview(void)
@@ -287,9 +393,13 @@ static void test_home_preview(void)
 int main(void)
 {
     test_key_wake_after_call();
+    test_disconnect_keys();
+    test_disconnect();
     test_settings();
+    test_disconnect_settings();
     test_settings_upgrade_and_display();
     test_home_preview();
+    ancs_initial_sync();
     inbox_order(); inbox_navigation(); fragments(); text(); emoji_text(); proximity(); battery_warnings(); incoming_call();
     puts("Glance model: PASS");
 }

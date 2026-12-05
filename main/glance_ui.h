@@ -2,7 +2,8 @@
 #include "glance_ble.h"
 #include "glance_tools.h"
 
-enum glance_page { HOME, DETAIL, SETTINGS, PAIRING, CONFIRM, FINDER, CLEAR, LOW_BATTERY, ABOUT, INCOMING, TOOLBOX, CAMERA, MUSIC };
+enum glance_page { HOME, DETAIL, SETTINGS, PAIRING, CONFIRM, FINDER, CLEAR, LOW_BATTERY, ABOUT, INCOMING, TOOLBOX,
+                   CAMERA, MUSIC, DISCONNECTED };
 
 typedef struct {
     enum glance_page page;

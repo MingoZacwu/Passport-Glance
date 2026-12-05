@@ -15,19 +15,22 @@
 #define GLANCE_PROXIMITY_STEPS 10
 #define GLANCE_CALL_LABEL 49
 #define GLANCE_INCOMING_CALL 1
+#define GLANCE_ANCS_PRE_EXISTING 0x04
 #define GLANCE_ANCS_NEGATIVE 0x10
+#define GLANCE_ANCS_SYNC_US 3000000
 #define GLANCE_VOLUME_COUNT 3
 #define GLANCE_BRIGHTNESS_COUNT 4
 
 enum glance_setting {
-    SOUND, RINGTONE, VOLUME, BRIGHTNESS, TIMEOUT, LIMIT, WAKE, HIDE_WAKE_BODY, PREVIEW,
-    PAIR, OPEN_ABOUT, SETTING_COUNT
+    SOUND, RINGTONE, VOLUME, DISCONNECT_ALERT, DISCONNECT_SOUND, BRIGHTNESS, TIMEOUT, LIMIT, WAKE,
+    HIDE_WAKE_BODY, PREVIEW, PAIR, OPEN_ABOUT, SETTING_COUNT
 };
 
-// prefs_v2 appends three fields to the legacy 5/6-byte prefs_v1 layout.
+// Append fields to preserve the legacy 5/6-byte prefs_v1 and 9-byte prefs_v2 layouts.
 typedef struct {
     uint8_t sound, timeout, limit, wake, preview, ringtone;
     uint8_t hide_wake_body, volume, brightness;
+    uint8_t disconnect_alert, disconnect_sound;
 } glance_settings_t;
 
 extern const glance_settings_t glance_settings_defaults;
@@ -37,6 +40,24 @@ bool glance_setting_enabled(const glance_settings_t *prefs, enum glance_setting 
 // Move one selectable row in direction -1 or +1, wrapping at the ends.
 enum glance_setting glance_setting_step(const glance_settings_t *prefs, enum glance_setting item, int direction);
 bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item);
+bool glance_disconnect_sound_enabled(const glance_settings_t *prefs);
+
+enum glance_disconnect_phase { GLANCE_OFFLINE, GLANCE_ONLINE, GLANCE_LOSS_PENDING, GLANCE_LOSS_VISIBLE };
+#define GLANCE_DISCONNECT_DELAY_US 3000000
+
+typedef struct {
+    enum glance_disconnect_phase phase;
+    int64_t deadline_us;
+} glance_disconnect_t;
+
+// Feed verified BLE link transitions, not ANCS authorization/service state.
+// Suppression at the loss edge consumes the whole episode, even after leaving the finder.
+bool glance_disconnect_link(glance_disconnect_t *loss, bool connected, bool suppressed, int64_t now_us);
+// Cancels a pending or visible alert without forgetting an active connection.
+bool glance_disconnect_dismiss(glance_disconnect_t *loss);
+// Returns true only the first time an eligible episode is presented.
+bool glance_disconnect_present(glance_disconnect_t *loss, bool can_present, int64_t now_us);
+
 typedef enum { GLANCE_PREVIEW_SOURCE, GLANCE_PREVIEW_PRIVATE, GLANCE_PREVIEW_CONTENT } glance_preview_t;
 
 glance_preview_t glance_home_preview(const glance_settings_t *prefs, bool notification_wake, bool revealed);
@@ -56,17 +77,23 @@ typedef struct {
 
 typedef struct {
     uint32_t call_token;
-    bool consume;
+    bool consume, disconnect;
 } glance_key_gesture_t;
 
-typedef enum { GLANCE_KEY_IGNORE, GLANCE_KEY_PAGE, GLANCE_KEY_WAKE, GLANCE_KEY_CALL } glance_key_route_t;
+typedef enum {
+    GLANCE_KEY_IGNORE, GLANCE_KEY_PAGE, GLANCE_KEY_WAKE, GLANCE_KEY_CALL, GLANCE_KEY_DISCONNECT
+} glance_key_route_t;
 
 glance_key_route_t glance_key_route(glance_key_gesture_t *gesture, bool press, bool dark,
-                                    bool resume_page, uint32_t live_call, uint32_t drawn_call);
+                                    bool resume_page, uint32_t live_call, uint32_t drawn_call,
+                                    bool disconnect_drawn);
+
+// ANCS has no end-of-replay event. Treat initial additions as history even without the flag.
+bool glance_ancs_is_history(uint8_t flags, bool source_ready, int64_t since_ready_us);
 
 typedef struct {
     uint32_t uid;
-    uint32_t received_s; // Monotonic seconds + 1; zero for an iOS pre-existing notification.
+    uint32_t received_s; // Monotonic seconds + 1; zero for synced history.
     uint8_t category;
     bool unread, show_charset_hint;
     char app[GLANCE_APP];

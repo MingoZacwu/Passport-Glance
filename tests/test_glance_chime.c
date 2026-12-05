@@ -16,7 +16,7 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    assert(!glance_chime_render(GLANCE_TONE_COUNT, 0, small, GLANCE_TONE_BLOCK));
+    assert(!glance_chime_render(GLANCE_TONE_DISCONNECT + 1, 0, small, GLANCE_TONE_BLOCK));
     assert(!glance_chime_render(0, 0, small, 0));
     for (unsigned tone = 0; tone < GLANCE_TONE_COUNT; ++tone) {
         const size_t total = glance_chime_render(tone, 0, whole, GLANCE_TONE_RATE);
@@ -37,6 +37,22 @@ int main(int argc, char **argv)
         assert(peak >= 12000 && peak <= 24000);
         printf("Glance chime %u: %zu ms, peak %u PCM\n", tone + 1, total * 1000 / GLANCE_TONE_RATE, peak);
     }
+    const size_t length = glance_chime_render(GLANCE_TONE_DISCONNECT, 0, whole, GLANCE_TONE_RATE);
+    assert(length == 81 * GLANCE_TONE_BLOCK && whole[length - 1] == 0);
+    unsigned first_peak = 0, second_peak = 0;
+    for (unsigned pos = 0; pos < length; pos += GLANCE_TONE_BLOCK) {
+        assert(glance_chime_render(GLANCE_TONE_DISCONNECT, pos, small, GLANCE_TONE_BLOCK) == GLANCE_TONE_BLOCK);
+        assert(!memcmp(small, whole + pos, sizeof(small)));
+        for (unsigned j = 0; j < GLANCE_TONE_BLOCK; ++j) {
+            const unsigned peak = abs(small[j]);
+            if (pos < 2 * GLANCE_TONE_BLOCK || (pos >= 18 * GLANCE_TONE_BLOCK && pos < 33 * GLANCE_TONE_BLOCK))
+                assert(peak == 0);
+            else if (pos < 18 * GLANCE_TONE_BLOCK && peak > first_peak) first_peak = peak;
+            else if (pos >= 33 * GLANCE_TONE_BLOCK && peak > second_peak) second_peak = peak;
+        }
+    }
+    assert(first_peak >= 7000 && first_peak <= 13000 && second_peak >= 7000 && second_peak <= 13000);
+    assert(!glance_chime_render(GLANCE_TONE_DISCONNECT, length, small, GLANCE_TONE_BLOCK));
     puts("Glance chimes: PASS");
     return 0;
 }

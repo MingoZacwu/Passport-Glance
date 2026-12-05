@@ -13,6 +13,8 @@ void glance_ble_decline(uint32_t token);
 
 // Delivered by the NimBLE host task. These callbacks must not touch LVGL.
 void glance_link(glance_link_t link, unsigned bars, bool new_session);
+// Tracks the verified BLE link independently of ANCS discovery and permissions.
+void glance_phone_link(bool connected, bool intentional);
 void glance_signal(glance_distance_t distance);
 void glance_call_changed(const glance_call_t *call);
 void glance_arrived(uint32_t uid, uint8_t category, bool added, bool alert, bool existing);

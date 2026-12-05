@@ -8,9 +8,10 @@ static const uint8_t volumes[GLANCE_VOLUME_COUNT] = {70, 85, 100};
 static const uint8_t brightnesses[GLANCE_BRIGHTNESS_COUNT] = {25, 50, 72, 100};
 const glance_settings_t glance_settings_defaults = {
     .timeout = 20, .limit = 20, .wake = 1, .hide_wake_body = 1, .volume = 2, .brightness = 2,
+    .disconnect_alert = 1,
 };
-_Static_assert(sizeof(glance_settings_t) == 9 && offsetof(glance_settings_t, hide_wake_body) == 6,
-               "NVS preference layout changed");
+_Static_assert(sizeof(glance_settings_t) == 11 && offsetof(glance_settings_t, hide_wake_body) == 6 &&
+               offsetof(glance_settings_t, disconnect_alert) == 9, "NVS preference layout changed");
 
 static size_t setting_index(const uint8_t *values, size_t n, uint8_t value)
 {
@@ -22,13 +23,15 @@ bool glance_settings_valid(const glance_settings_t *prefs)
 {
     return prefs->sound <= 1 && prefs->wake <= 1 && prefs->preview <= 1 && prefs->ringtone < GLANCE_TONE_COUNT &&
         prefs->hide_wake_body <= 1 && prefs->volume < GLANCE_VOLUME_COUNT && prefs->brightness < GLANCE_BRIGHTNESS_COUNT &&
+        prefs->disconnect_alert <= 1 && prefs->disconnect_sound <= 1 &&
         setting_index(timeouts, sizeof(timeouts), prefs->timeout) < sizeof(timeouts) &&
         setting_index(capacities, sizeof(capacities), prefs->limit) < sizeof(capacities);
 }
 
 bool glance_settings_decode(glance_settings_t *out, const uint8_t *bytes, size_t len)
 {
-    if (len != 5 && len != 6 && len != sizeof(*out)) return false;
+    if (len != 5 && len != 6 && len != offsetof(glance_settings_t, disconnect_alert) && len != sizeof(*out))
+        return false;
     glance_settings_t prefs = glance_settings_defaults;
     memcpy(&prefs, bytes, len);
     if (!glance_settings_valid(&prefs)) return false;
@@ -44,6 +47,7 @@ static uint8_t setting_next(const uint8_t *values, size_t n, uint8_t value)
 
 bool glance_setting_enabled(const glance_settings_t *prefs, enum glance_setting item)
 {
+    if (item == DISCONNECT_SOUND) return prefs->sound && prefs->disconnect_alert;
     return prefs->sound || (item != RINGTONE && item != VOLUME);
 }
 
@@ -62,6 +66,8 @@ bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item)
     case SOUND: prefs->sound ^= 1; break;
     case RINGTONE: prefs->ringtone = (prefs->ringtone + 1) % GLANCE_TONE_COUNT; break;
     case VOLUME: prefs->volume = (prefs->volume + 1) % GLANCE_VOLUME_COUNT; break;
+    case DISCONNECT_ALERT: prefs->disconnect_alert ^= 1; break;
+    case DISCONNECT_SOUND: prefs->disconnect_sound ^= 1; break;
     case BRIGHTNESS: prefs->brightness = (prefs->brightness + 1) % GLANCE_BRIGHTNESS_COUNT; break;
     case TIMEOUT: prefs->timeout = setting_next(timeouts, sizeof(timeouts), prefs->timeout); break;
     case LIMIT: prefs->limit = setting_next(capacities, sizeof(capacities), prefs->limit); break;
@@ -70,6 +76,37 @@ bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item)
     case PREVIEW: prefs->preview ^= 1; break;
     default: return false;
     }
+    return true;
+}
+
+bool glance_disconnect_sound_enabled(const glance_settings_t *prefs)
+{
+    return prefs->disconnect_sound && glance_setting_enabled(prefs, DISCONNECT_SOUND);
+}
+
+bool glance_disconnect_link(glance_disconnect_t *loss, bool connected, bool suppressed, int64_t now_us)
+{
+    const enum glance_disconnect_phase before = loss->phase;
+    if (connected) loss->phase = GLANCE_ONLINE;
+    else if (suppressed) loss->phase = GLANCE_OFFLINE;
+    else if (before == GLANCE_ONLINE) {
+        loss->phase = GLANCE_LOSS_PENDING;
+        loss->deadline_us = now_us + GLANCE_DISCONNECT_DELAY_US;
+    }
+    return before != loss->phase;
+}
+
+bool glance_disconnect_dismiss(glance_disconnect_t *loss)
+{
+    if (loss->phase != GLANCE_LOSS_PENDING && loss->phase != GLANCE_LOSS_VISIBLE) return false;
+    loss->phase = GLANCE_OFFLINE;
+    return true;
+}
+
+bool glance_disconnect_present(glance_disconnect_t *loss, bool can_present, int64_t now_us)
+{
+    if (!can_present || loss->phase != GLANCE_LOSS_PENDING || now_us < loss->deadline_us) return false;
+    loss->phase = GLANCE_LOSS_VISIBLE;
     return true;
 }
 
@@ -88,6 +125,11 @@ uint8_t glance_screen_level(const glance_settings_t *prefs, uint8_t timeout_s, i
     const int64_t deadline = (int64_t)timeout_s * 1000000;
     if (idle_us >= deadline) return 0;
     return idle_us >= deadline - 3000000 ? normal / 3 : normal;
+}
+
+bool glance_ancs_is_history(uint8_t flags, bool source_ready, int64_t since_ready_us)
+{
+    return (flags & GLANCE_ANCS_PRE_EXISTING) || !source_ready || since_ready_us < GLANCE_ANCS_SYNC_US;
 }
 
 int glance_find(const glance_inbox_t *box, uint32_t uid)
@@ -358,12 +400,15 @@ bool glance_call_can_decline(const glance_call_t *call, uint32_t token)
 }
 
 glance_key_route_t glance_key_route(glance_key_gesture_t *gesture, bool press, bool dark,
-                                    bool resume_page, uint32_t live_call, uint32_t drawn_call)
+                                    bool resume_page, uint32_t live_call, uint32_t drawn_call,
+                                    bool disconnect_drawn)
 {
-    // A frame retained by LVGL while dark is not a visible call overlay.
+    // A frame retained by LVGL while dark is not a visible overlay.
     const uint32_t visible_call = dark ? 0 : drawn_call;
+    const bool visible_disconnect = !dark && disconnect_drawn;
     if (press) {
         gesture->call_token = live_call == visible_call ? live_call : 0;
+        gesture->disconnect = visible_disconnect && !live_call && !visible_call;
         gesture->consume = dark || resume_page;
     }
     if (live_call || visible_call) {
@@ -372,6 +417,10 @@ glance_key_route_t glance_key_route(glance_key_gesture_t *gesture, bool press, b
             GLANCE_KEY_CALL : GLANCE_KEY_IGNORE;
     }
     if (dark) return press ? GLANCE_KEY_WAKE : GLANCE_KEY_IGNORE;
+    if (visible_disconnect || gesture->disconnect) {
+        gesture->consume = true;
+        return visible_disconnect && gesture->disconnect ? GLANCE_KEY_DISCONNECT : GLANCE_KEY_IGNORE;
+    }
     return press || !gesture->consume ? GLANCE_KEY_PAGE : GLANCE_KEY_IGNORE;
 }
 

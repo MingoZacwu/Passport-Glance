@@ -9,10 +9,11 @@ typedef struct {
     note_t notes[4];
 } chime_t;
 
-static const chime_t chimes[GLANCE_TONE_COUNT] = {
+static const chime_t chimes[] = {
     {250, 46, {{784, 7900, 0, 28}, {659, 7500, 15, 33}, {523, 7200, 33, 54}}}, // 松木
     {300, 62, {{659, 7200, 0, 27}, {880, 7900, 14, 27}, {1109, 7000, 28, 34}, {880, 5300, 45, 44}}}, // 木语
     {200, 48, {{784, 5950, 0, 61}, {988, 6200, 11, 64}, {1175, 6200, 24, 76}}}, // 微光
+    [GLANCE_TONE_DISCONNECT] = {200, 45, {{1047, 5000, 2, 16}, {698, 4900, 33, 48}}},
 };
 
 // One quarter-wave (signed Q8 after reflection); no FPU or PCM assets needed.
@@ -33,7 +34,7 @@ static int32_t wave(unsigned phase)
 
 size_t glance_chime_render(unsigned tone, unsigned offset, int16_t *pcm, size_t capacity)
 {
-    if (tone >= GLANCE_TONE_COUNT || !capacity) return 0;
+    if (tone >= sizeof(chimes) / sizeof(chimes[0]) || !capacity) return 0;
     const chime_t *chime = &chimes[tone];
     unsigned length = 0;
     for (unsigned i = 0; i < 4 && chime->notes[i].duration; ++i) {
@@ -66,8 +67,7 @@ size_t glance_chime_render(unsigned tone, unsigned offset, int16_t *pcm, size_t 
             harmonic += harmonic_step;
         }
     }
-    // Raise the quiet notification motifs without changing alarm PCM. Keep a
-    // final saturation guard in case a future preset changes the voice mix.
+    // Apply a shared makeup gain to the synthesized voices; the original alarm PCM is separate.
     for (unsigned j = 0; j < count; ++j) {
         const int32_t boosted = (int32_t)pcm[j] * 2;
         pcm[j] = boosted > INT16_MAX ? INT16_MAX : boosted < INT16_MIN ? INT16_MIN : boosted;
