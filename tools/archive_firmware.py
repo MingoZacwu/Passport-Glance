@@ -22,11 +22,9 @@ from pathlib import Path
 
 # Standalone verification must not create a tools/__pycache__ as a side effect.
 sys.dont_write_bytecode = True
-from verify_firmware import FLASH_SIZE, REQUIRED_IMAGES, verify_firmware_layout
+from verify_firmware import APP, FLASH_SIZE, FULL_BIN, REQUIRED_IMAGES, verify_firmware_layout
 
 
-APP = "FoloToy-AI-Passport"
-FULL_BIN = f"{APP}-full.bin"
 ARTIFACTS = (
     f"{APP}.elf",
     f"{APP}.map",

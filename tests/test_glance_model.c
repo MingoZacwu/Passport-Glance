@@ -1,0 +1,251 @@
+#include "glance_model.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static void inbox_order(void)
+{
+    glance_inbox_t b = {.limit=2};
+    glance_notice_t n = {.uid=10, .unread=true};
+    glance_upsert(&b, &n);
+    n.uid = 11; glance_upsert(&b, &n);
+    n.uid = 12; glance_upsert(&b, &n);
+    assert(b.count == 2 && b.items[0].uid == 12 && b.items[1].uid == 11);
+    assert(glance_find(&b, 10) == -1);
+    n.uid = 11; n.unread = false; glance_upsert(&b, &n);
+    assert(b.items[0].uid == 12 && !b.items[1].unread);
+    glance_remove(&b, 12);
+    assert(b.count == 1 && b.items[0].uid == 11 && b.items[1].uid == 0);
+    glance_limit(&b, 0);
+    glance_upsert(&b, &n);
+    assert(b.count == 0 && !b.items[0].uid);
+}
+
+static void fragments(void)
+{
+    const uint8_t n[] = {0, 0x78, 0x56, 0x34, 0x12, 0, 3, 0, 'a','p','p',
+                         1, 3, 0, 0xe4,0xbd,0xa0, 3, 0, 0};
+    glance_notice_t x = {0};
+    glance_frame_t f = {0};
+    for (size_t i = 0; i < sizeof(n); ++i) {
+        assert(glance_frame_add(&f, n+i, 1) == 0);
+        assert(glance_decode_notice(&f, 0x12345678, &x) == (i+1 == sizeof(n)));
+    }
+    assert(glance_decode_notice(&f, 1, &x) == -1);
+    assert(!strcmp(x.app, "app") && !strcmp(x.title, "\xe4\xbd\xa0") && !*x.body);
+    assert(glance_frame_add(&f, n, 1) == 0);
+    assert(glance_decode_notice(&f, 0x12345678, &x) == -1);
+    assert(glance_frame_add(&f, n, GLANCE_ANCS_CAP) == -1);
+    const uint8_t a[] = {1,'a','p','p',0,0,4,0,'N','a','m','e'};
+    char name[GLANCE_NAME];
+    f.len = 0;
+    assert(glance_frame_add(&f, a, 6) == 0 && glance_decode_name(&f, "app", name) == 0);
+    assert(glance_frame_add(&f, a+6, sizeof(a)-6) == 0);
+    assert(glance_decode_name(&f, "app", name) == 1 && !strcmp(name, "Name"));
+    assert(glance_decode_name(&f, "abc", name) == -1);
+    f.bytes[7] = 0xff;
+    assert(glance_decode_name(&f, "app", name) == -1);
+}
+
+static void text(void)
+{
+    char out[12];
+    const uint8_t s[] = {'a', 0xe4, 0xbd, 0xa0, 0xf4, 0x90, 0x80, 0x80, 0, '\n', 0xe4};
+    glance_utf8(out, sizeof(out), s, sizeof(s));
+    assert(!strcmp(out, "a\xe4\xbd\xa0???? \n"));
+    glance_utf8(out, 4, s, sizeof(s));
+    assert(!strcmp(out, "a"));
+    assert(glance_bars(-95) == 1 && glance_bars(-80) == 2 && glance_bars(-69) == 3 && glance_bars(-58) == 4);
+}
+
+static void emoji_text(void)
+{
+    char mixed[] = "  \U0001F44B\U0001F3FD\n\u4eca\u665a\u89c1 \U0001F469\u200d\U0001F4BB";
+    assert(glance_strip_emoji(mixed));
+    assert(!strcmp(mixed, "\u4eca\u665a\u89c1"));
+    char only[] = "\u3000\U0001F1E8\U0001F1F3 1\ufe0f\u20e3\U0001FAE9\n\u2764\ufe0f ";
+    assert(glance_strip_emoji(only) && !*only);
+    char keycap[] = "# 123 * \u00a9 \u2122 #\u20e3";
+    assert(glance_strip_emoji(keycap) && !strcmp(keycap, "# 123 * \u00a9 \u2122"));
+    char no_emoji[] = "3.14 - \u4f60\u597d!";
+    assert(!glance_strip_emoji(no_emoji) && !strcmp(no_emoji, "3.14 - \u4f60\u597d!"));
+    const uint8_t payload[] = {0, 1,0,0,0, 0,0,0, 1,0,0, 3,4,0, 0xf0,0x9f,0x98,0x80};
+    glance_frame_t f = {0};
+    glance_notice_t n = {0};
+    assert(glance_frame_add(&f, payload, sizeof(payload)) == 0);
+    assert(glance_decode_notice(&f, 1, &n) == 1 && n.show_charset_hint && !*n.title && !*n.body);
+    // A real title must not suppress the warning for an emoji-only body.
+    const uint8_t titled[] = {0, 1,0,0,0, 0,0,0, 1,1,0,'T', 3,4,0, 0xf0,0x9f,0x98,0x80};
+    f.len = 0;
+    assert(glance_frame_add(&f, titled, sizeof(titled)) == 0);
+    assert(glance_decode_notice(&f, 1, &n) == 1 && n.show_charset_hint && !strcmp(n.title, "T") && !*n.body);
+    // A genuinely empty body with a normal title is not a filtering failure.
+    f.len = sizeof(titled) - 4;
+    f.bytes[13] = 0;
+    assert(glance_decode_notice(&f, 1, &n) == 1 && !n.show_charset_hint && !*n.body);
+    // Mixed body keeps its text and shows no warning.
+    f.len = 0;
+    assert(glance_frame_add(&f, titled, sizeof(titled)) == 0);
+    f.bytes[13] = 5;
+    assert(glance_frame_add(&f, (const uint8_t *)"X", 1) == 0);
+    assert(glance_decode_notice(&f, 1, &n) == 1 && !n.show_charset_hint && !strcmp(n.body, "X"));
+}
+
+static void proximity(void)
+{
+    glance_proximity_t p = {0};
+    assert(glance_bars(GLANCE_RSSI_UNKNOWN) == 0);
+    assert(glance_bars(-128) == 0);
+    for (int i = 0; i < 8; ++i) {
+        glance_distance_t weak = glance_proximity_sample(&p, -86);
+        assert(weak.steps == 3 && weak.trend == 0);
+    }
+    glance_distance_t strong = glance_proximity_sample(&p, -50);
+    assert(strong.trend == 1 && strong.steps > 3);
+    for (int i = 0; i < 45; ++i) strong = glance_proximity_sample(&p, -50);
+    assert(strong.steps == 10 && strong.trend == 0);
+    assert(glance_proximity_sample(&p, -92).trend == -1);
+    assert(!glance_proximity_sample(&p, GLANCE_RSSI_UNKNOWN).steps && !p.samples);
+    assert(glance_proximity_sample(&p, -127).steps == 1);
+}
+
+static void battery_warnings(void)
+{
+    uint8_t latch = 0;
+    assert(!glance_battery_warning(&latch, -1));
+    assert(!glance_battery_warning(&latch, 21));
+    assert(glance_battery_warning(&latch, 20) == 20);
+    assert(!glance_battery_warning(&latch, 19));
+    assert(!glance_battery_warning(&latch, 22));
+    assert(!glance_battery_warning(&latch, 20));
+    assert(glance_battery_warning(&latch, 10) == 10);
+    assert(!glance_battery_warning(&latch, 9));
+    assert(!glance_battery_warning(&latch, 14));
+    assert(glance_battery_warning(&latch, 10) == 10);
+    assert(!glance_battery_warning(&latch, 24));
+    assert(glance_battery_warning(&latch, 8) == 10);
+    assert(!glance_battery_warning(&latch, 18));
+}
+
+static void incoming_call(void)
+{
+    const uint8_t data[] = {0, 9,0,0,0, 0,0,0, 1,3,0,'A','d','a', 3,0,0,
+                            7,7,0,'D','e','c','l','i','n','e'};
+    glance_frame_t f = {0};
+    glance_notice_t n = {0};
+    char label[GLANCE_CALL_LABEL];
+    assert(glance_frame_add(&f, data, sizeof(data)-1) == 0);
+    assert(glance_decode_call(&f, 9, &n, label) == 0);
+    assert(glance_frame_add(&f, data + sizeof(data)-1, 1) == 0);
+    assert(glance_decode_call(&f, 9, &n, label) == 1);
+    assert(!strcmp(n.title, "Ada") && glance_decline_label(label));
+    assert(glance_decode_call(&f, 8, &n, label) == -1);
+    assert(glance_decline_label("\u62d2\u63a5") && glance_decline_label("\u62d2\u7edd") &&
+           glance_decline_label("\u62d2\u63a5\u6765\u7535") && glance_decline_label("  DECLINE Call "));
+    assert(!glance_decline_label("") && !glance_decline_label("Dismiss") && !glance_decline_label("Decline later") &&
+           !glance_decline_label("End Call"));
+    glance_call_t call = {.token=9,.action=CALL_CAN_DECLINE};
+    assert(glance_call_can_decline(&call, 9));
+    assert(!glance_call_can_decline(&call, 8) && !glance_call_can_decline(&call, 0));
+    call.action = CALL_SENDING;
+    assert(!glance_call_can_decline(&call, 9));
+}
+
+static void test_key_wake_after_call(void)
+{
+    glance_key_gesture_t key = {0};
+    // An ordinary auto-off consumes the wake gesture, not the next press.
+    assert(glance_key_route(&key, false, true, false, 0, 0) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, true, false, 0, 0) == GLANCE_KEY_WAKE);
+    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 0) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_PAGE);
+
+    // An incoming call woke the screen. A long press can go to that call.
+    assert(glance_key_route(&key, true, false, false, 11, 11) == GLANCE_KEY_CALL);
+    assert(glance_key_route(&key, false, false, false, 11, 11) == GLANCE_KEY_CALL);
+    // Rejection ends the call and restores darkness without a new LVGL frame.
+    assert(glance_key_route(&key, false, true, false, 0, 11) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, true, false, 0, 11) == GLANCE_KEY_WAKE);
+    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 0) == GLANCE_KEY_PAGE);
+
+    // Never send a held key to a replacement call or to an underlying page.
+    assert(glance_key_route(&key, true, false, false, 11, 11) == GLANCE_KEY_CALL);
+    assert(glance_key_route(&key, false, false, false, 12, 12) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 12, 11) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, false, false, false, 12, 12) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, true, false, false, 0, 12) == GLANCE_KEY_IGNORE);
+    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+
+    // Returning from a notification overlay only restores the prior tool page.
+    assert(glance_key_route(&key, true, false, true, 0, 0) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0) == GLANCE_KEY_IGNORE);
+}
+
+static void test_settings(void)
+{
+    glance_settings_t prefs = glance_settings_defaults;
+    assert(glance_settings_valid(&prefs));
+    const uint8_t timeout_sequence[] = {30, 60, 0, 10, 20};
+    for (unsigned i = 0; i < sizeof(timeout_sequence); ++i) {
+        assert(glance_settings_advance(&prefs, TIMEOUT) && prefs.timeout == timeout_sequence[i]);
+    }
+    const uint8_t limit_sequence[] = {40, 10, 20};
+    for (unsigned i = 0; i < sizeof(limit_sequence); ++i) {
+        assert(glance_settings_advance(&prefs, LIMIT) && prefs.limit == limit_sequence[i]);
+    }
+    for (unsigned i = 1; i <= GLANCE_TONE_COUNT; ++i) {
+        assert(glance_settings_advance(&prefs, RINGTONE) && prefs.ringtone == i % GLANCE_TONE_COUNT);
+    }
+    assert(glance_settings_advance(&prefs, SOUND) && prefs.sound == 1);
+    assert(glance_settings_advance(&prefs, SOUND) && prefs.sound == 0);
+    assert(glance_settings_advance(&prefs, WAKE) && prefs.wake == 0);
+    assert(glance_settings_advance(&prefs, PREVIEW) && prefs.preview == 1);
+    const glance_settings_t saved = prefs;
+    assert(!glance_settings_advance(&prefs, PREVIEW_TONE) && !glance_settings_advance(&prefs, PAIR) &&
+           !glance_settings_advance(&prefs, OPEN_ABOUT) && !memcmp(&saved, &prefs, sizeof(saved)));
+    prefs.timeout = 99;
+    assert(!glance_settings_valid(&prefs));
+}
+
+static void test_settings_upgrade_and_display(void)
+{
+    glance_settings_t prefs;
+    const uint8_t legacy[] = {1, 30, 40, 0, 1, 2};
+    assert(glance_settings_decode(&prefs, legacy, 5) && prefs.ringtone == glance_settings_defaults.ringtone);
+    assert(glance_settings_decode(&prefs, legacy, sizeof(legacy)) && !memcmp(&prefs, legacy, sizeof(legacy)));
+    assert(prefs.hide_wake_body == 1 && glance_tone_volume(&prefs) == 75);
+    assert(glance_wake_hides_body(&prefs, true) && !glance_wake_hides_body(&prefs, false));
+    assert(glance_settings_advance(&prefs, HIDE_WAKE_BODY) && !glance_wake_hides_body(&prefs, true));
+
+    const uint8_t volumes[] = {25, 50, 75};
+    for (unsigned i = 0; i < sizeof(volumes); ++i) {
+        assert(glance_settings_advance(&prefs, VOLUME) && glance_tone_volume(&prefs) == volumes[i]);
+    }
+    const uint8_t levels[] = {100, 25, 50, 72};
+    for (unsigned i = 0; i < sizeof(levels); ++i) {
+        assert(glance_settings_advance(&prefs, BRIGHTNESS));
+        assert(glance_screen_level(&prefs, 0, 60000000) == levels[i]); // Always on or live call
+        assert(glance_screen_level(&prefs, 10, 6999999) == levels[i]);
+        assert(glance_screen_level(&prefs, 10, 7000000) == levels[i] / 3);
+        assert(glance_screen_level(&prefs, 10, 9999999) == levels[i] / 3);
+        assert(glance_screen_level(&prefs, 10, 10000000) == 0);
+        assert(glance_screen_level(&prefs, 10, 0) == levels[i]); // Activity restores normal level
+    }
+    const uint8_t current[] = {1, 60, 10, 1, 0, 1, 0, 1, 3};
+    assert(glance_settings_decode(&prefs, current, sizeof(current)) && !memcmp(&prefs, current, sizeof(current)));
+    assert(!glance_settings_decode(&prefs, current, 8) && !memcmp(&prefs, current, sizeof(current)));
+    const uint8_t invalid[] = {1, 60, 10, 1, 0, 1, 0, 1, 4};
+    assert(!glance_settings_decode(&prefs, invalid, sizeof(invalid)) && !memcmp(&prefs, current, sizeof(current)));
+}
+
+int main(void)
+{
+    test_key_wake_after_call();
+    test_settings();
+    test_settings_upgrade_and_display();
+    inbox_order(); fragments(); text(); emoji_text(); proximity(); battery_warnings(); incoming_call();
+    puts("Glance model: PASS");
+}

@@ -1,16 +1,8 @@
 idf_component_register(
-    SRCS "main.c"
-         "demo_navigation.c"
-         "ui_pixel.c"
-         "ui_pixel_math.c"
-         "demo_display.c"
-         "demo_button.c"
-         "demo_audio.c"
-         "demo_battery.c"
-         "demo_radio.c"
-         "demo_wifi.c"
-         "demo_ble.c"
-         "demo_low_power.c"
+    SRCS "glance_main.c" "glance_model.c" "glance_ble.c" "glance_ui.c"
+         "glance_tools.c" "glance_tools_ble.c"
+         "../assets/fonts/glance_font.c"
+         "../assets/fonts/glance_display_24.c" "../assets/fonts/glance_display_36.c"
     INCLUDE_DIRS "."
-    REQUIRES bsp bt esp_event esp_hw_support esp_netif esp_timer esp_wifi nvs_flash
+    REQUIRES bsp bt esp_timer esp_pm nvs_flash
 )
