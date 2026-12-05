@@ -29,7 +29,8 @@ static QueueHandle_t keys;
 static TaskHandle_t audio_task, app_task;
 static bool display_paused;
 static glance_link_t link = GLANCE_PAIR;
-static unsigned bars, revision, alerts;
+static unsigned bars, revision, alerts, arrivals;
+static uint32_t latest_arrival_uid;
 static glance_distance_t distance;
 static glance_media_t media;
 static bool shutter_ready;
@@ -110,6 +111,11 @@ void glance_arrived(uint32_t uid, uint8_t category, bool added, bool alert, bool
         const glance_notice_t n = {.uid = uid, .received_s = existing ? 0 : uptime_s(),
                                   .category = category, .unread = !existing};
         glance_upsert(&inbox, &n);
+        // Silent live notices should update the preview without triggering a wake or tone.
+        if (!existing) {
+            latest_arrival_uid = uid;
+            ++arrivals;
+        }
         if (alert) ++alerts;
     } else inbox.items[i].category = category;
     changed();
@@ -302,11 +308,8 @@ static void selection(int direction)
 {
     lock();
     if (inbox.count) {
-        int i = focus ? glance_find(&inbox, focus_uid) : -1;
-        if (i < 0) i = direction > 0 ? direction : 0;
-        else i += direction;
-        if (i < 0) i = 0;
-        if (i >= inbox.count) i = inbox.count - 1;
+        const int selected = focus ? glance_find(&inbox, focus_uid) : -1;
+        const int i = glance_notice_step(inbox.count, selected, direction);
         focus_uid = inbox.items[i].uid;
         focus = true;
         if (direction == 0) {
@@ -487,7 +490,7 @@ void app_main(void)
                                    .min_freq_mhz = 40, .light_sleep_enable = true};
     if (esp_pm_configure(&power) != ESP_OK) ESP_LOGW(TAG, "Automatic light sleep unavailable");
     light(true, false);
-    unsigned rev = 0, alarm = 0;
+    unsigned rev = 0, alarm = 0, seen_arrivals = 0;
     int64_t battery_due = esp_timer_get_time();
     int64_t tone_at = -3000000, ring_due = 0;
     bool was_dark_before_call = false;
@@ -509,6 +512,17 @@ void app_main(void)
         unsigned new_rev = revision, new_alarm = alerts;
         bool has_notice = inbox.count != 0;
         const uint32_t call_token = live_call.token;
+        if (seen_arrivals != arrivals) {
+            seen_arrivals = arrivals;
+            if (!dark && view.page == HOME && !call_token) {
+                int idx = glance_find(&inbox, latest_arrival_uid);
+                if (idx >= 0 && inbox.items[idx].received_s) {
+                    focus_uid = latest_arrival_uid;
+                    focus = true;
+                    dirty = true;
+                }
+            }
+        }
         const bool ringing = call_token && config.sound && live_call.audible && muted_token != call_token &&
             live_call.action != CALL_SENT;
         atomic_store(&ring_allowed, ringing);

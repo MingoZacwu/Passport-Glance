@@ -80,6 +80,16 @@ int glance_find(const glance_inbox_t *box, uint32_t uid)
     return -1;
 }
 
+int glance_notice_step(unsigned count, int selected, int direction)
+{
+    if (!count) return -1;
+    if (selected < 0 || (unsigned)selected >= count) selected = 0;
+    const int next = selected + direction;
+    if (next < 0) return (int)count - 1;
+    if ((unsigned)next >= count) return 0;
+    return next;
+}
+
 void glance_limit(glance_inbox_t *box, uint8_t limit)
 {
     box->limit = limit > GLANCE_MAX ? GLANCE_MAX : limit;

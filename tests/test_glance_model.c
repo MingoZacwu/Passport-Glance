@@ -3,6 +3,20 @@
 #include <stdio.h>
 #include <string.h>
 
+static void inbox_navigation(void)
+{
+    assert(glance_notice_step(0, -1, 1) == -1);
+    for (int dir = -1; dir <= 1; ++dir) assert(glance_notice_step(1, 0, dir) == 0);
+    assert(glance_notice_step(4, 3, 1) == 0);
+    assert(glance_notice_step(4, 0, -1) == 3);
+    assert(glance_notice_step(4, 1, -1) == 0);
+    assert(glance_notice_step(4, 1, 1) == 2);
+    assert(glance_notice_step(4, 2, 0) == 2);
+    assert(glance_notice_step(4, -1, -1) == 3);
+    assert(glance_notice_step(4, -1, 1) == 1);
+    assert(glance_notice_step(4, -1, 0) == 0);
+}
+
 static void inbox_order(void)
 {
     glance_inbox_t b = {.limit=2};
@@ -246,6 +260,6 @@ int main(void)
     test_key_wake_after_call();
     test_settings();
     test_settings_upgrade_and_display();
-    inbox_order(); fragments(); text(); emoji_text(); proximity(); battery_warnings(); incoming_call();
+    inbox_order(); inbox_navigation(); fragments(); text(); emoji_text(); proximity(); battery_warnings(); incoming_call();
     puts("Glance model: PASS");
 }

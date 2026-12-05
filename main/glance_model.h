@@ -76,6 +76,8 @@ typedef struct {
 } glance_inbox_t;
 
 int glance_find(const glance_inbox_t *inbox, uint32_t uid);
+// An absent selection starts at the newest item. Use -1/0/+1 for up/OK/down.
+int glance_notice_step(unsigned count, int selected, int direction);
 void glance_upsert(glance_inbox_t *inbox, const glance_notice_t *notice);
 void glance_remove(glance_inbox_t *inbox, uint32_t uid);
 void glance_limit(glance_inbox_t *inbox, uint8_t limit);
