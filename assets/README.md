@@ -28,6 +28,7 @@ Store reusable source images and generated display assets in `images/`.
 | [`images/logo-wordmark.png`](images/logo-wordmark.png) | 1648 × 336, PNG RGBA | Transparent black wordmark extracted from the repository's original `images/logo.png`; embedded in both project README files for light backgrounds. |
 | [`images/logo-wordmark-dark.png`](images/logo-wordmark-dark.png) | 1648 × 336, PNG RGBA | White version of the extracted wordmark, used by the README `<picture>` element when GitHub is in dark mode. |
 | [`images/glance_broken_link.c`](images/glance_broken_link.c) | 72 × 68, LVGL A8 alpha mask | Original Passport-Glance disconnect icon, covered by the project license and tinted amber at draw time. Regenerate with `python3 tools/generate_glance_broken_link.py` (standard library only). |
+| [`images/glance_quick_icons.c`](images/glance_quick_icons.c) | Seven 30 × 30 LVGL A8 alpha masks | Original Passport-Glance icons under the project license, tinted at draw time. Regenerate from the local SVG preview at `build/design-preview/quick-controls-preview.svg` with `python3 tools/generate_glance_quick_icons.py --browser <chromium-path>`. The firmware build does not require the preview or Chromium. |
 
 - Use descriptive names and document dimensions, pixel format, conversion steps, and destination.
 - Prefer formats suitable for the 240 × 320 RGB565 display and account for Flash and internal RAM.
@@ -42,6 +43,8 @@ Store reusable music and sound-effect sources in `music/`.
 - Prefer 16 kHz, 16-bit mono PCM when it matches the current BSP audio path.
 - Check Flash and internal-RAM cost before embedding audio; stream or chunk long recordings.
 - Do not commit media without redistribution permission.
+
+[`music/glance_afterglow.pcm`](music/glance_afterglow.pcm) is the original Passport-Glance **Afterglow** incoming-call ringtone, distributed under the project's [MIT license](../LICENSE). Run `python3 tools/extract_glance_afterglow.py` to extract one phrase from the approved local WAV preview at `build/audio-preview/incoming-call-afterglow-preview.wav`: 16 kHz, 16-bit signed little-endian mono PCM. The build and static checks use the committed PCM without the preview. The 56,160-byte phrase resides in Flash and is copied into the existing short playback buffer as needed.
 
 ## Battery profiles
 

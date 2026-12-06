@@ -12,6 +12,15 @@
 
 ## Unreleased
 
+## v1.1.0-passport-glance - 2026-12-06
+
+- Add Quick Controls for mute, manual lock, brightness, alert volume, and notification wake, with a shortcut to System Settings.
+- Add a four-press unlock code and optional proximity locking that checks the paired iPhone when the screen wakes. While locked, ordinary alerts show only the source app; incoming calls remain actionable.
+- Add per-app and per-category rules to alert, save silently, or block notifications, plus an option to alert only for notifications marked important. Initial iPhone notification sync remains quiet.
+- Add configurable iPhone disconnect alerts, the Afterglow incoming-call ringtone, and a distinct critical-battery icon below 10%.
+
+Build with ESP-IDF 5.5.3 and `./tools/validate.sh --firmware`. A full flash of `Passport-Glance-full.bin` at `0x0` may reset settings and pairing. See the [project README](../README.md) for configuration and controls.
+
 ## v1.0.1-passport-glance - 2026-12-05
 
 - Give previously paired iPhones a 30-second fast advertising window after Passport starts or an encrypted connection drops, then switch back to power-saving advertising. The iPhone still initiates the connection.

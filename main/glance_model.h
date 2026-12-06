@@ -15,6 +15,10 @@
 #define GLANCE_PROXIMITY_STEPS 10
 #define GLANCE_CALL_LABEL 49
 #define GLANCE_INCOMING_CALL 1
+#define GLANCE_CATEGORY_COUNT 12
+#define GLANCE_APP_RULE_MAX 16
+#define GLANCE_ANCS_SILENT 0x01
+#define GLANCE_ANCS_IMPORTANT 0x02
 #define GLANCE_ANCS_PRE_EXISTING 0x04
 #define GLANCE_ANCS_NEGATIVE 0x10
 #define GLANCE_ANCS_SYNC_US 3000000
@@ -23,7 +27,7 @@
 
 enum glance_setting {
     SOUND, RINGTONE, VOLUME, DISCONNECT_ALERT, DISCONNECT_SOUND, BRIGHTNESS, TIMEOUT, LIMIT, WAKE,
-    HIDE_WAKE_BODY, PREVIEW, PAIR, OPEN_ABOUT, SETTING_COUNT
+    HIDE_WAKE_BODY, PREVIEW, OPEN_RULES, OPEN_SECURITY, PAIR, OPEN_ABOUT, SETTING_COUNT
 };
 
 // Append fields to preserve the legacy 5/6-byte prefs_v1 and 9-byte prefs_v2 layouts.
@@ -41,6 +45,18 @@ bool glance_setting_enabled(const glance_settings_t *prefs, enum glance_setting 
 enum glance_setting glance_setting_step(const glance_settings_t *prefs, enum glance_setting item, int direction);
 bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item);
 bool glance_disconnect_sound_enabled(const glance_settings_t *prefs);
+
+enum glance_quick_item { QUICK_MUTE, QUICK_LOCK, QUICK_BRIGHTNESS, QUICK_VOLUME, QUICK_WAKE, QUICK_SETTINGS, QUICK_COUNT };
+// Action tiles (lock and full settings) do not map to a preference.
+enum glance_setting glance_quick_setting(enum glance_quick_item item);
+bool glance_quick_enabled(const glance_settings_t *prefs, bool has_password, enum glance_quick_item item);
+// Move one selectable tile in row-major order, in direction -1 or +1.
+enum glance_quick_item glance_quick_step(const glance_settings_t *prefs, bool has_password,
+                                      enum glance_quick_item item, int direction);
+
+typedef struct { uint8_t count, lit; } glance_level_meter_t;
+// Disabled level settings retain their value but do not light any segments.
+glance_level_meter_t glance_setting_meter(const glance_settings_t *prefs, enum glance_setting item);
 
 enum glance_disconnect_phase { GLANCE_OFFLINE, GLANCE_ONLINE, GLANCE_LOSS_PENDING, GLANCE_LOSS_VISIBLE };
 #define GLANCE_DISCONNECT_DELAY_US 3000000
@@ -77,16 +93,39 @@ typedef struct {
 
 typedef struct {
     uint32_t call_token;
-    bool consume, disconnect;
+    bool consume, disconnect, pending;
 } glance_key_gesture_t;
 
 typedef enum {
     GLANCE_KEY_IGNORE, GLANCE_KEY_PAGE, GLANCE_KEY_WAKE, GLANCE_KEY_CALL, GLANCE_KEY_DISCONNECT
 } glance_key_route_t;
 
+// Feed press once, then release or long. The first terminating event consumes the gesture.
 glance_key_route_t glance_key_route(glance_key_gesture_t *gesture, bool press, bool dark,
                                     bool resume_page, uint32_t live_call, uint32_t drawn_call,
                                     bool disconnect_drawn);
+
+// In the App table, DEFAULT is represented by absence, never by a saved entry.
+typedef enum { RULE_DEFAULT, RULE_SILENT, RULE_BLOCK, RULE_COUNT } glance_rule_t;
+typedef struct {
+    char app[GLANCE_APP], name[GLANCE_NAME];
+    uint8_t rule;
+} glance_app_rule_t;
+typedef struct {
+    uint8_t category[GLANCE_CATEGORY_COUNT], important_only, count;
+    glance_app_rule_t apps[GLANCE_APP_RULE_MAX];
+} glance_rules_t;
+
+typedef struct { bool collect, alert, rule_silent; } glance_notice_policy_t;
+uint8_t glance_category(uint8_t category);
+int glance_rule_find(const glance_rules_t *rules, const char *app);
+bool glance_rule_set(glance_rules_t *rules, const char *app, const char *name, glance_rule_t rule);
+bool glance_rules_valid(const glance_rules_t *rules, size_t len);
+size_t glance_rules_size(const glance_rules_t *rules);
+// Before reading attributes, a blocked category may still have a silent App exception.
+bool glance_rule_needs_attributes(const glance_rules_t *rules, uint8_t category);
+glance_notice_policy_t glance_notice_policy(const glance_rules_t *rules, uint8_t category,
+                                          const char *app, uint8_t flags, bool history);
 
 // ANCS has no end-of-replay event. Treat initial additions as history even without the flag.
 bool glance_ancs_is_history(uint8_t flags, bool source_ready, int64_t since_ready_us);
@@ -95,7 +134,7 @@ typedef struct {
     uint32_t uid;
     uint32_t received_s; // Monotonic seconds + 1; zero for synced history.
     uint8_t category;
-    bool unread, show_charset_hint;
+    bool unread, show_charset_hint, rule_silent; // Only an explicit Passport rule, not iOS flags or global mute.
     char app[GLANCE_APP];
     char name[GLANCE_NAME];
     char title[GLANCE_TITLE];
@@ -116,6 +155,13 @@ void glance_limit(glance_inbox_t *inbox, uint8_t limit);
 void glance_utf8(char *out, size_t cap, const uint8_t *in, size_t len);
 bool glance_strip_emoji(char *text); // In-place, UTF-8; reports whether anything was filtered.
 unsigned glance_bars(int rssi);
+
+typedef struct {
+    uint8_t segments;
+    bool low, critical;
+} glance_battery_icon_t;
+
+glance_battery_icon_t glance_battery_icon(int percent);
 // Battery warnings arm again only after crossing the respective recovery band.
 uint8_t glance_battery_warning(uint8_t *latched, int percent);
 
@@ -141,6 +187,7 @@ typedef struct {
 // A result is published only when every requested tuple is present. A negative
 // result means a malformed response or a response to an older command.
 int glance_frame_add(glance_frame_t *f, const uint8_t *data, size_t len);
+int glance_decode_app(const glance_frame_t *f, uint32_t uid, char app[GLANCE_APP]);
 int glance_decode_notice(const glance_frame_t *f, uint32_t uid, glance_notice_t *out);
 int glance_decode_call(const glance_frame_t *f, uint32_t uid, glance_notice_t *out, char *negative_label);
 bool glance_decline_label(const char *label);

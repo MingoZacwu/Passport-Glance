@@ -3,6 +3,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 // 按键索引。数量用 bsp_pins.h 的 BSP_BTN_COUNT(硬件属性,归引脚表管),
@@ -36,6 +37,17 @@ typedef void (*bsp_btn_cb_t)(bsp_btn_t btn, bsp_btn_ev_t ev, void *user);
 // 成功调用可重复，并更新回调与 user；失败会回滚本次已创建的按键和 ADC 资源。
 // ADC 校准失败时返回错误而不是把无效电压解码为按键，修正故障后可重试。
 esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user);
+
+// Like bsp_button_init(), but reports PRESS, RELEASE and LONG only. A client can act
+// on each RELEASE without waiting for click/double classification; ignore a release
+// after handling LONG. Reinitialization while active must use the same mode.
+esp_err_t bsp_button_init_edges(bsp_btn_cb_t cb, void *user);
+
+// Opt in while entering a sequence of taps. The next sample uses a shorter release
+// window only when a short tap returns to a valid idle voltage. Does not change
+// press confirmation, long-press protection, or the sampling frequency.
+// Task-safe; use false when leaving the input mode. Default is false.
+void bsp_button_set_fast_taps(bool enabled);
 
 // deep sleep 专用:停掉三个按键设备、释放共享 ADC unit,再把按键脚交回普通数字输入
 // 并开启上拉(与板上 10k 外部上拉并联)。level 回填当时该脚电平,1 = 松开。

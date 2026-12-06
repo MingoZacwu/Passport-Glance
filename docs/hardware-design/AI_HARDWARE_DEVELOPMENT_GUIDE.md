@@ -169,6 +169,10 @@ Callbacks originate in the button component's shared `esp_timer` task and must o
 
 Calibrate thresholds using multiple boards, charge levels, and reasonable temperatures; leave margin between measured distributions rather than relying only on divider theory.
 
+Use `bsp_button_init_edges()` when the application has no distinct double-click gesture. It emits press, release, and long-press events only. The application can act on a confirmed release without the click-classification delay and must consume the subsequent release after handling a long press. The electrical debounce windows are unchanged.
+
+For sequential tap entry, applications may opt in to `bsp_button_set_fast_taps(true)` and turn it off when leaving the input screen. A short tap (idle first seen less than 200 ms after the key window began) then needs 50 ms at a valid released voltage. Press confirmation is unchanged. Other key windows, ADC errors, and keys held longer still use the normal protection. This improves sequential taps, not overlapping key presses.
+
 ## 7. Shared I2C
 
 I2C0 uses SDA GPIO10 and SCL GPIO7. ES8311 is 7-bit address `0x18`; CW2017 is `0x63`. `bsp_i2c.c` exclusively owns the bus.

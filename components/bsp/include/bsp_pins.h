@@ -72,6 +72,10 @@
 // 代价:按下事件晚约 40ms、抬起事件晚约 120ms 上报;按下到抬起的时长相应多出约 80ms。
 #define BSP_BTN_CONFIRM_MS   40
 #define BSP_BTN_HOLD_MS      120
+// Fast sequential entry: accept a clean idle voltage sooner for short taps only.
+// Keep 120 ms for other-key windows, read errors, and potentially held keys.
+#define BSP_BTN_TAP_RELEASE_MS    50
+#define BSP_BTN_TAP_MAX_DOWN_MS   200
 
 // 每键的电压窗口 {min_mV, max_mV};边界取相邻档中点。
 // 确定键上界留宽到 1900,是为了和松开态的 3300mV 拉开距离。

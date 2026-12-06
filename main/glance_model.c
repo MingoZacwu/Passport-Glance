@@ -79,6 +79,42 @@ bool glance_settings_advance(glance_settings_t *prefs, enum glance_setting item)
     return true;
 }
 
+enum glance_setting glance_quick_setting(enum glance_quick_item item)
+{
+    switch (item) {
+    case QUICK_MUTE: return SOUND;
+    case QUICK_BRIGHTNESS: return BRIGHTNESS;
+    case QUICK_VOLUME: return VOLUME;
+    case QUICK_WAKE: return WAKE;
+    default: return SETTING_COUNT;
+    }
+}
+
+bool glance_quick_enabled(const glance_settings_t *prefs, bool has_password, enum glance_quick_item item)
+{
+    if (item == QUICK_LOCK) return has_password;
+    if (item == QUICK_SETTINGS) return true;
+    const enum glance_setting setting = glance_quick_setting(item);
+    return setting != SETTING_COUNT && glance_setting_enabled(prefs, setting);
+}
+
+enum glance_quick_item glance_quick_step(const glance_settings_t *prefs, bool has_password,
+                                      enum glance_quick_item item, int direction)
+{
+    do {
+        item = ((int)item + QUICK_COUNT + direction) % QUICK_COUNT;
+    } while (!glance_quick_enabled(prefs, has_password, item));
+    return item;
+}
+
+glance_level_meter_t glance_setting_meter(const glance_settings_t *prefs, enum glance_setting item)
+{
+    if (item == BRIGHTNESS) return (glance_level_meter_t){GLANCE_BRIGHTNESS_COUNT, prefs->brightness + 1};
+    if (item == VOLUME)
+        return (glance_level_meter_t){GLANCE_VOLUME_COUNT, glance_setting_enabled(prefs, item) ? prefs->volume + 1 : 0};
+    return (glance_level_meter_t){0};
+}
+
 bool glance_disconnect_sound_enabled(const glance_settings_t *prefs)
 {
     return prefs->disconnect_sound && glance_setting_enabled(prefs, DISCONNECT_SOUND);
@@ -127,6 +163,95 @@ uint8_t glance_screen_level(const glance_settings_t *prefs, uint8_t timeout_s, i
     return idle_us >= deadline - 3000000 ? normal / 3 : normal;
 }
 
+uint8_t glance_category(uint8_t category)
+{
+    return category < GLANCE_CATEGORY_COUNT ? category : 0;
+}
+
+static bool app_id_valid(const char *id)
+{
+    if (!id[0]) return false;
+    for (size_t i = 0; i < GLANCE_APP; ++i) {
+        const unsigned char c = id[i];
+        if (!c) return true;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-')) return false;
+    }
+    return false;
+}
+
+int glance_rule_find(const glance_rules_t *rules, const char *app)
+{
+    for (int i = 0; app && *app && i < rules->count; ++i) {
+        if (!strcmp(rules->apps[i].app, app)) return i;
+    }
+    return -1;
+}
+
+bool glance_rule_set(glance_rules_t *rules, const char *app, const char *name, glance_rule_t rule)
+{
+    if (!app_id_valid(app) || (unsigned)rule >= RULE_COUNT) return false;
+    int i = glance_rule_find(rules, app);
+    if (rule == RULE_DEFAULT) {
+        if (i >= 0) {
+            --rules->count;
+            memmove(&rules->apps[i], &rules->apps[i + 1], (rules->count - i) * sizeof(rules->apps[0]));
+            rules->apps[rules->count] = (glance_app_rule_t){0};
+        }
+        return true;
+    }
+    if (i < 0) {
+        if (rules->count == GLANCE_APP_RULE_MAX) return false;
+        i = rules->count++;
+        strcpy(rules->apps[i].app, app);
+    }
+    if (name && *name) {
+        memset(rules->apps[i].name, 0, sizeof(rules->apps[i].name));
+        glance_utf8(rules->apps[i].name, sizeof(rules->apps[i].name), (const uint8_t *)name, strlen(name));
+    }
+    rules->apps[i].rule = rule;
+    return true;
+}
+
+size_t glance_rules_size(const glance_rules_t *rules)
+{
+    return offsetof(glance_rules_t, apps) + rules->count * sizeof(rules->apps[0]);
+}
+
+bool glance_rules_valid(const glance_rules_t *rules, size_t len)
+{
+    if (len < offsetof(glance_rules_t, apps) || rules->count > GLANCE_APP_RULE_MAX ||
+        len != glance_rules_size(rules) || rules->important_only > 1 || rules->category[GLANCE_INCOMING_CALL]) return false;
+    for (unsigned i = 0; i < GLANCE_CATEGORY_COUNT; ++i) {
+        if (rules->category[i] >= RULE_COUNT) return false;
+    }
+    for (int i = 0; i < rules->count; ++i) {
+        const glance_app_rule_t *entry = &rules->apps[i];
+        if (!app_id_valid(entry->app) || !memchr(entry->name, '\0', sizeof(entry->name)) ||
+            entry->rule == RULE_DEFAULT || entry->rule >= RULE_COUNT || glance_rule_find(rules, entry->app) != i) return false;
+    }
+    return true;
+}
+
+bool glance_rule_needs_attributes(const glance_rules_t *rules, uint8_t category)
+{
+    if (rules->category[glance_category(category)] != RULE_BLOCK) return true;
+    for (int i = 0; i < rules->count; ++i) {
+        if (rules->apps[i].rule == RULE_SILENT) return true;
+    }
+    return false;
+}
+
+glance_notice_policy_t glance_notice_policy(const glance_rules_t *rules, uint8_t category,
+                                          const char *app, uint8_t flags, bool history)
+{
+    const int i = glance_rule_find(rules, app);
+    const glance_rule_t rule = i >= 0 ? rules->apps[i].rule : rules->category[glance_category(category)];
+    return (glance_notice_policy_t){.collect = rule != RULE_BLOCK, .rule_silent = rule == RULE_SILENT,
+        .alert = rule == RULE_DEFAULT && !(flags & GLANCE_ANCS_SILENT) && !history &&
+            (!rules->important_only || (flags & GLANCE_ANCS_IMPORTANT))};
+}
+
 bool glance_ancs_is_history(uint8_t flags, bool source_ready, int64_t since_ready_us)
 {
     return (flags & GLANCE_ANCS_PRE_EXISTING) || !source_ready || since_ready_us < GLANCE_ANCS_SYNC_US;
@@ -171,6 +296,17 @@ void glance_remove(glance_inbox_t *box, uint32_t uid)
     --box->count;
     memmove(&box->items[i], &box->items[i + 1], (box->count - i) * sizeof(box->items[0]));
     box->items[box->count] = (glance_notice_t){0};
+}
+
+glance_battery_icon_t glance_battery_icon(int percent)
+{
+    if (percent < 0) return (glance_battery_icon_t){0};
+    // Unlike the warning dialog, the critical icon starts strictly below 10%.
+    if (percent < 10) return (glance_battery_icon_t){.low = true, .critical = true};
+    return (glance_battery_icon_t){
+        .segments = percent >= 90 ? 4 : percent > 50 ? 3 : percent > 20 ? 2 : 1,
+        .low = percent <= 20,
+    };
 }
 
 uint8_t glance_battery_warning(uint8_t *latched, int percent)
@@ -336,14 +472,30 @@ static int tuple(const glance_frame_t *f, size_t *at, uint8_t id, char *out, siz
     return 1;
 }
 
-static int decode_notice(const glance_frame_t *f, uint32_t uid, glance_notice_t *out, char *negative_label)
+static int decode_app_prefix(const glance_frame_t *f, uint32_t uid, char app[GLANCE_APP], size_t *at)
 {
     if (f->len < 5) return 0;
     const uint8_t *p = f->bytes;
     if (p[0] != 0 || p[1] != (uint8_t)uid || p[2] != (uint8_t)(uid >> 8) ||
         p[3] != (uint8_t)(uid >> 16) || p[4] != (uint8_t)(uid >> 24)) return -1;
-    size_t at = 5;
-    int rc = tuple(f, &at, 0, out->app, sizeof(out->app));
+    *at = 5;
+    const int rc = tuple(f, at, 0, app, GLANCE_APP);
+    // Never use a truncated or sanitized identifier as a rule key.
+    if (rc == 1 && (*at - 8 != strlen(app) || !app_id_valid(app))) app[0] = '\0';
+    return rc;
+}
+
+int glance_decode_app(const glance_frame_t *f, uint32_t uid, char app[GLANCE_APP])
+{
+    size_t at;
+    const int rc = decode_app_prefix(f, uid, app, &at);
+    return rc == 1 && at != f->len ? -1 : rc;
+}
+
+static int decode_notice(const glance_frame_t *f, uint32_t uid, glance_notice_t *out, char *negative_label)
+{
+    size_t at;
+    int rc = decode_app_prefix(f, uid, out->app, &at);
     if (rc == 1) rc = tuple(f, &at, 1, out->title, sizeof(out->title));
     if (rc == 1) rc = tuple(f, &at, 3, out->body, sizeof(out->body));
     if (rc == 1 && negative_label) rc = tuple(f, &at, 7, negative_label, GLANCE_CALL_LABEL);
@@ -407,9 +559,13 @@ glance_key_route_t glance_key_route(glance_key_gesture_t *gesture, bool press, b
     const uint32_t visible_call = dark ? 0 : drawn_call;
     const bool visible_disconnect = !dark && disconnect_drawn;
     if (press) {
+        gesture->pending = true;
         gesture->call_token = live_call == visible_call ? live_call : 0;
         gesture->disconnect = visible_disconnect && !live_call && !visible_call;
         gesture->consume = dark || resume_page;
+    } else {
+        if (!gesture->pending) return GLANCE_KEY_IGNORE;
+        gesture->pending = false;
     }
     if (live_call || visible_call) {
         gesture->consume = true; // The remainder of this gesture must not reach any other page.

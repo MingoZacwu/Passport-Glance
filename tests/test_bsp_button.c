@@ -9,6 +9,8 @@ static struct button_dev_t buttons[BSP_BTN_COUNT];
 static int adc_token, cal_token, adc_live, cal_live, live_buttons;
 static int create_calls, callback_calls, fail_create, fail_callback;
 static int fail_adc, fail_channel, fail_cal, fail_read, fail_convert, fail_delete;
+static bool expect_edges;
+static unsigned callback_mask;
 static int raw_mv, reads, events;
 static int64_t clock_us;
 
@@ -70,7 +72,7 @@ void vTaskDelay(TickType_t ticks) {
 }
 esp_err_t iot_button_create(const button_config_t *cfg, const button_driver_t *driver, button_handle_t *h) {
     // 判定门限必须由 BSP 显式下发(bsp_pins.h),不能退回组件默认的 180 / 1500ms。
-    assert(cfg->short_press_time == BSP_BTN_SHORT_PRESS_MS);
+    assert(cfg->short_press_time == (expect_edges ? 1 : BSP_BTN_SHORT_PRESS_MS));
     assert(cfg->long_press_time == BSP_BTN_LONG_PRESS_MS);
     if (++create_calls == fail_create) return ESP_ERR_NO_MEM;
     for (int i = 0; i < BSP_BTN_COUNT; ++i) {
@@ -89,7 +91,8 @@ esp_err_t iot_button_delete(button_handle_t h) {
     h->live = false; --live_buttons; return ESP_OK;
 }
 esp_err_t iot_button_register_cb(button_handle_t h, button_event_t ev, button_event_args_t *args, button_cb_t cb, void *u) {
-    (void)args; (void)ev;
+    (void)args;
+    callback_mask |= 1u << ev;
     assert(h->live);
     cb(h, u); // No user callbacks may escape a partial initialization.
     return ++callback_calls == fail_callback ? ESP_ERR_NO_MEM : ESP_OK;
@@ -101,6 +104,7 @@ static void event_cb(bsp_btn_t btn, bsp_btn_ev_t ev, void *u) {
 static void reset_faults(void) {
     fail_adc = fail_channel = fail_cal = fail_read = fail_convert = fail_delete = 0;
     fail_create = fail_callback = create_calls = callback_calls = 0;
+    callback_mask = 0;
 }
 static void assert_clean(void) {
     assert(!adc_live && !cal_live && !live_buttons && !s_ready && !s_adc && !s_cali);
@@ -233,6 +237,63 @@ static void check_key_lock(void) {
     assert(poll() == -1);
     assert(hold(released, 200) == -1);
 }
+static void check_fast_taps(void) {
+    static const int voltages[] = {50, 50, 300, 600};
+    static const int keys[] = {BSP_BTN_UP, BSP_BTN_UP, BSP_BTN_DOWN, BSP_BTN_OK};
+    const int released = 3300;
+    assert(hold(released, 200) == -1);
+    bsp_button_set_fast_taps(true);
+    for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        assert(hold(voltages[i], 70) == keys[i]);
+        assert(hold(released, BSP_BTN_TAP_RELEASE_MS - 5) == keys[i]);
+        assert(hold(released, 15) == -1); // 60 ms between taps, below the normal 120 ms lock.
+    }
+
+    assert(hold(50, 65) == BSP_BTN_UP);
+    assert(hold(300, 55) == BSP_BTN_UP); // Not a clean release; never a quick switch.
+    assert(hold(released, 40) == BSP_BTN_UP); // Short contact break is still filtered.
+    assert(hold(50, 15) == BSP_BTN_UP);
+    assert(hold(released, 200) == -1);
+
+    // Invalid ADC readings must not count toward a shorter release.
+    assert(hold(600, 60) == BSP_BTN_OK);
+    fail_read = 1;
+    assert(hold(released, 60) == BSP_BTN_OK);
+    fail_read = 0;
+    assert(hold(released, BSP_BTN_TAP_RELEASE_MS - 5) == BSP_BTN_OK);
+    assert(hold(released, 15) == -1);
+
+    assert(hold(50, BSP_BTN_TAP_MAX_DOWN_MS + 20) == BSP_BTN_UP);
+    assert(hold(released, BSP_BTN_HOLD_MS - 5) == BSP_BTN_UP);
+    assert(hold(released, 15) == -1);
+
+    bsp_button_set_fast_taps(false);
+    assert(hold(600, 70) == BSP_BTN_OK);
+    assert(hold(released, 60) == BSP_BTN_OK);
+    assert(hold(released, 100) == -1);
+}
+
+static void check_edges_init(void) {
+    assert(button_cleanup() == ESP_OK);
+    assert_clean();
+    expect_edges = true;
+    for (int i = 1; i <= BSP_BTN_COUNT * 3; ++i) {
+        reset_faults(); fail_callback = i;
+        assert(bsp_button_init_edges(event_cb, &events) != ESP_OK);
+        assert_clean();
+    }
+    reset_faults();
+    assert(bsp_button_init_edges(event_cb, &events) == ESP_OK);
+    assert(callback_calls == BSP_BTN_COUNT * 3);
+    assert(callback_mask == ((1u << BUTTON_PRESS_DOWN) | (1u << BUTTON_PRESS_UP) | (1u << BUTTON_LONG_PRESS_START)));
+    assert(bsp_button_init_edges(event_cb, &events) == ESP_OK && create_calls == BSP_BTN_COUNT);
+    assert(bsp_button_init(event_cb, &events) == ESP_ERR_INVALID_STATE);
+    assert(button_cleanup() == ESP_OK);
+    assert_clean();
+    expect_edges = false;
+    assert(bsp_button_init(event_cb, &events) == ESP_OK);
+}
+
 int main(void) {
     for (int i = 1; i <= BSP_BTN_COUNT; ++i) {
         reset_faults(); fail_create = i;
@@ -257,6 +318,8 @@ int main(void) {
     check_voltage(1900, -1); check_voltage(3300, -1);
     assert(bsp_button_read_mv() == 3300);
     check_key_lock();
+    check_fast_taps();
+    check_edges_init();
     fail_read = 1; clock_us += 2000;
     for (int i = 0; i < BSP_BTN_COUNT; ++i) assert(!button_level(&s_drivers[i].base));
     assert(bsp_button_read_mv() == -1);

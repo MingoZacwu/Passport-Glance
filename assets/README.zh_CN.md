@@ -26,6 +26,7 @@
 | [`images/logo-wordmark.png`](images/logo-wordmark.png) | 1648 × 336，PNG RGBA | 从仓库原始 `images/logo.png` 中精确裁切并去除背景的黑色字标；用于中英文项目 README 的浅色主题。 |
 | [`images/logo-wordmark-dark.png`](images/logo-wordmark-dark.png) | 1648 × 336，PNG RGBA | 提取字标的白色版本；README 使用 `<picture>` 在 GitHub 深色主题下显示。 |
 | [`images/glance_broken_link.c`](images/glance_broken_link.c) | 72 × 68，LVGL A8 透明度蒙版 | Passport-Glance 原创断连图标，采用项目许可证，绘制时着琥珀色。用 `python3 tools/generate_glance_broken_link.py` 重新生成（仅需标准库）。 |
+| [`images/glance_quick_icons.c`](images/glance_quick_icons.c) | 七张 30 × 30 LVGL A8 透明度蒙版 | Passport-Glance 原创快捷图标，采用项目许可证，绘制时着色。用 `python3 tools/generate_glance_quick_icons.py --browser <chromium-path>` 从本地 SVG 预览 `build/design-preview/quick-controls-preview.svg` 重新生成；固件构建不需要该预览或 Chromium。 |
 
 - 使用描述性命名，并记录尺寸、像素格式、转换步骤与目标路径。
 - 优先采用适合 240 × 320 RGB565 显示的格式，并纳入 Flash 与内部 RAM 考量。
@@ -40,6 +41,8 @@
 - 与当前 BSP 音频路径匹配时优先采用 16 kHz、16 位单声道 PCM。
 - 嵌入音频前评估 Flash 与内部 RAM 成本；长录音应流式或分块。
 - 无再分发许可不提交媒体文件。
+
+[`music/glance_afterglow.pcm`](music/glance_afterglow.pcm) 是 Passport-Glance 原创来电铃声「余晖」，按项目的 [MIT 许可证](../LICENSE) 分发。运行 `python3 tools/extract_glance_afterglow.py` 从本地定稿 WAV 试听文件 `build/audio-preview/incoming-call-afterglow-preview.wav` 提取一个乐句：16 kHz、16 位有符号小端单声道 PCM。构建和静态检查只使用已提交的 PCM，不需要试听文件。56,160 字节的乐句保存在 Flash 中，按需复制到现有的小块播放缓冲区。
 
 ## 电池参数（battery）
 

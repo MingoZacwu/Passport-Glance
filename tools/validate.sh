@@ -65,6 +65,7 @@ run_static_checks() {
     python3 tools/check_repo.py
     python3 tools/check_glyphs.py
     PYTHONDONTWRITEBYTECODE=1 python3 tools/generate_glance_font.py --check
+    PYTHONDONTWRITEBYTECODE=1 python3 tools/extract_glance_afterglow.py --check
     PYTHONDONTWRITEBYTECODE=1 python3 tools/generate_glance_broken_link.py --check
 
     actionlint_bin="$(resolve_actionlint)"
@@ -91,6 +92,9 @@ run_static_checks() {
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_glance_model.c main/glance_model.c -o "${test_dir}/test_glance_model"
     "${test_dir}/test_glance_model"
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
+        tests/test_glance_security.c main/glance_security.c -o "${test_dir}/test_glance_security"
+    "${test_dir}/test_glance_security"
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain \
         tests/test_glance_tools.c main/glance_model.c main/glance_tools.c -o "${test_dir}/test_glance_tools"
     "${test_dir}/test_glance_tools"

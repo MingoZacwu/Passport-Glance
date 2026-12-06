@@ -140,6 +140,31 @@ static void proximity(void)
     assert(glance_proximity_sample(&p, -127).steps == 1);
 }
 
+static void battery_icon_levels(void)
+{
+    const struct {
+        int percent;
+        glance_battery_icon_t expected;
+    } cases[] = {
+        {-1, {0, false, false}},
+        {0,  {0, true, true}},
+        {9,  {0, true, true}},
+        {10, {1, true, false}},
+        {20, {1, true, false}},
+        {21, {2, false, false}},
+        {50, {2, false, false}},
+        {51, {3, false, false}},
+        {89, {3, false, false}},
+        {90, {4, false, false}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const glance_battery_icon_t icon = glance_battery_icon(cases[i].percent);
+        assert(icon.segments == cases[i].expected.segments);
+        assert(icon.low == cases[i].expected.low);
+        assert(icon.critical == cases[i].expected.critical);
+    }
+}
+
 static void battery_warnings(void)
 {
     uint8_t latch = 0;
@@ -254,6 +279,21 @@ static void test_key_wake_after_call(void)
     assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
 }
 
+static void test_key_single_action_per_press(void)
+{
+    glance_key_gesture_t key = {0};
+    // Two consecutive taps both finish on release. Duplicate finishes never repeat an action.
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(glance_key_route(&key, true, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
+        assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
+        assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_IGNORE);
+    }
+    // A hold routes before release; the release cannot act on the destination page.
+    assert(glance_key_route(&key, true, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, false) == GLANCE_KEY_PAGE);
+    assert(glance_key_route(&key, false, false, false, 0, 0, true) == GLANCE_KEY_IGNORE);
+}
+
 static void test_disconnect_keys(void)
 {
     glance_key_gesture_t key = {0};
@@ -306,6 +346,55 @@ static void test_settings(void)
            !glance_settings_advance(&prefs, OPEN_ABOUT) && !memcmp(&saved, &prefs, sizeof(saved)));
     prefs.timeout = 99;
     assert(!glance_settings_valid(&prefs));
+}
+
+static void test_quick_controls(void)
+{
+    glance_settings_t prefs = glance_settings_defaults;
+    const enum glance_setting settings[] = {SOUND, SETTING_COUNT, BRIGHTNESS, VOLUME, WAKE, SETTING_COUNT};
+    for (enum glance_quick_item item = QUICK_MUTE; item < QUICK_COUNT; ++item)
+        assert(glance_quick_setting(item) == settings[item]);
+
+    for (int sound = 0; sound <= 1; ++sound) {
+        prefs.sound = sound;
+        for (int password = 0; password <= 1; ++password) {
+            enum glance_quick_item order[QUICK_COUNT] = {QUICK_MUTE};
+            unsigned count = 1;
+            if (password) order[count++] = QUICK_LOCK;
+            order[count++] = QUICK_BRIGHTNESS;
+            if (sound) order[count++] = QUICK_VOLUME;
+            order[count++] = QUICK_WAKE;
+            order[count++] = QUICK_SETTINGS;
+            assert(glance_quick_enabled(&prefs, password, QUICK_LOCK) == (bool)password);
+            assert(glance_quick_enabled(&prefs, password, QUICK_VOLUME) == (bool)sound);
+            for (unsigned i = 0; i < count; ++i) {
+                assert(glance_quick_enabled(&prefs, password, order[i]));
+                assert(glance_quick_step(&prefs, password, order[i], 1) == order[(i + 1) % count]);
+                assert(glance_quick_step(&prefs, password, order[i], -1) == order[(i + count - 1) % count]);
+            }
+        }
+    }
+
+    for (unsigned i = 0; i < GLANCE_BRIGHTNESS_COUNT; ++i) {
+        const glance_level_meter_t meter = glance_setting_meter(&prefs, BRIGHTNESS);
+        assert(meter.count == GLANCE_BRIGHTNESS_COUNT && meter.lit == prefs.brightness + 1);
+        assert(glance_settings_advance(&prefs, glance_quick_setting(QUICK_BRIGHTNESS)));
+    }
+    assert(prefs.brightness == glance_settings_defaults.brightness);
+    for (unsigned i = 0; i < GLANCE_VOLUME_COUNT; ++i) {
+        const glance_level_meter_t meter = glance_setting_meter(&prefs, VOLUME);
+        assert(meter.count == GLANCE_VOLUME_COUNT && meter.lit == prefs.volume + 1);
+        assert(glance_settings_advance(&prefs, VOLUME));
+    }
+    assert(prefs.volume == glance_settings_defaults.volume);
+    assert(glance_settings_advance(&prefs, glance_quick_setting(QUICK_MUTE)) && !prefs.sound);
+    const glance_level_meter_t muted = glance_setting_meter(&prefs, VOLUME);
+    assert(muted.count == GLANCE_VOLUME_COUNT && !muted.lit);
+    assert(!glance_settings_advance(&prefs, glance_quick_setting(QUICK_VOLUME)));
+    assert(glance_settings_advance(&prefs, glance_quick_setting(QUICK_MUTE)) && prefs.sound);
+    assert(glance_setting_meter(&prefs, VOLUME).lit == glance_settings_defaults.volume + 1);
+    assert(glance_settings_advance(&prefs, glance_quick_setting(QUICK_WAKE)) && !prefs.wake);
+    assert(!glance_setting_meter(&prefs, WAKE).count);
 }
 
 static void test_disconnect_settings(void)
@@ -390,16 +479,103 @@ static void test_home_preview(void)
     assert(glance_home_preview(&prefs, true, false) == GLANCE_PREVIEW_SOURCE);
 }
 
+static void test_notification_rules(void)
+{
+    glance_rules_t rules = {0};
+    const size_t empty_size = glance_rules_size(&rules);
+    assert(glance_rules_valid(&rules, empty_size));
+    assert(glance_rule_set(&rules, "com.example.chat", "Chat", RULE_DEFAULT));
+    assert(!rules.count && glance_rules_size(&rules) == empty_size);
+    const glance_notice_policy_t ordinary = glance_notice_policy(&rules, 4, "com.example.chat", 0, false);
+    assert(ordinary.collect && ordinary.alert && !ordinary.rule_silent);
+    const glance_notice_policy_t history = glance_notice_policy(&rules, 4, "com.example.chat", 0, true);
+    assert(history.collect && !history.alert && !history.rule_silent);
+    const glance_notice_policy_t ios_silent = glance_notice_policy(&rules, 4, NULL,
+        GLANCE_ANCS_SILENT | GLANCE_ANCS_IMPORTANT, false);
+    assert(ios_silent.collect && !ios_silent.alert && !ios_silent.rule_silent);
+    const glance_notice_policy_t synced_silent = glance_notice_policy(&rules, 4, "com.example.chat",
+        GLANCE_ANCS_SILENT | GLANCE_ANCS_PRE_EXISTING, true);
+    assert(synced_silent.collect && !synced_silent.alert && !synced_silent.rule_silent);
+
+    rules.important_only = 1;
+    const glance_notice_policy_t not_important = glance_notice_policy(&rules, 4, "com.example.chat", 0, false);
+    assert(not_important.collect && !not_important.alert && !not_important.rule_silent);
+    assert(glance_notice_policy(&rules, 4, "com.example.chat", GLANCE_ANCS_IMPORTANT, false).alert);
+    rules.category[4] = RULE_BLOCK;
+    assert(!glance_rule_needs_attributes(&rules, 4));
+    assert(!glance_notice_policy(&rules, 4, NULL, GLANCE_ANCS_IMPORTANT, false).collect);
+    assert(glance_rule_set(&rules, "com.example.chat", "Chat", RULE_SILENT));
+    assert(glance_rule_needs_attributes(&rules, 4));
+    const glance_notice_policy_t silent = glance_notice_policy(&rules, 4, "com.example.chat", GLANCE_ANCS_IMPORTANT, false);
+    assert(silent.collect && !silent.alert && silent.rule_silent); // Explicit App exception beats a blocked category.
+    const glance_notice_policy_t ruled_history = glance_notice_policy(&rules, 4, "com.example.chat",
+        GLANCE_ANCS_SILENT | GLANCE_ANCS_PRE_EXISTING, true);
+    assert(ruled_history.collect && !ruled_history.alert && ruled_history.rule_silent);
+    assert(!glance_notice_policy(&rules, 4, "com.example.other", 0, false).collect);
+    assert(glance_rule_set(&rules, "com.example.chat", "", RULE_BLOCK));
+    assert(!strcmp(rules.apps[0].name, "Chat"));
+    const glance_notice_policy_t blocked = glance_notice_policy(&rules, 5, "com.example.chat", GLANCE_ANCS_SILENT, false);
+    assert(!blocked.collect && !blocked.alert && !blocked.rule_silent);
+    assert(glance_rule_set(&rules, "com.example.chat", NULL, RULE_DEFAULT));
+    assert(!rules.count && !rules.apps[0].app[0] && glance_rules_size(&rules) == empty_size);
+    assert(!glance_rule_set(&rules, "", NULL, RULE_BLOCK));
+    rules.category[0] = RULE_SILENT;
+    assert(glance_category(255) == 0);
+    const glance_notice_policy_t category_silent = glance_notice_policy(&rules, 255, NULL, GLANCE_ANCS_IMPORTANT, false);
+    assert(category_silent.collect && !category_silent.alert && category_silent.rule_silent);
+
+    for (unsigned i = 0; i < GLANCE_APP_RULE_MAX; ++i) {
+        char app[GLANCE_APP];
+        snprintf(app, sizeof(app), "com.example.app%u", i);
+        assert(glance_rule_set(&rules, app, NULL, RULE_BLOCK));
+    }
+    const size_t full_size = glance_rules_size(&rules);
+    assert(glance_rules_valid(&rules, full_size));
+    assert(!glance_rules_valid(&rules, full_size - 1));
+    assert(!glance_rule_set(&rules, "com.example.extra", NULL, RULE_BLOCK));
+    assert(glance_rule_find(&rules, "com.example.app1") == 1);
+    assert(glance_rule_set(&rules, "com.example.app1", NULL, RULE_DEFAULT));
+    assert(glance_rule_find(&rules, "com.example.app2") == 1);
+    assert(glance_rule_set(&rules, "com.example.extra", NULL, RULE_SILENT));
+    rules.apps[1].rule = RULE_DEFAULT;
+    assert(!glance_rules_valid(&rules, full_size));
+    rules.apps[1] = rules.apps[0];
+    assert(!glance_rules_valid(&rules, full_size));
+}
+
+static void test_app_attribute(void)
+{
+    const uint8_t app_response[] = {0, 42, 0, 0, 0, 0, 5, 0, 'a', '.', 'a', 'p', 'p'};
+    glance_frame_t f = {0};
+    char app[GLANCE_APP];
+    assert(glance_frame_add(&f, app_response, 9) == 0);
+    assert(glance_decode_app(&f, 42, app) == 0);
+    assert(glance_frame_add(&f, app_response + 9, sizeof(app_response) - 9) == 0);
+    assert(glance_decode_app(&f, 42, app) == 1 && !strcmp(app, "a.app"));
+    assert(glance_decode_app(&f, 43, app) < 0);
+    f.bytes[8] = ' ';
+    assert(glance_decode_app(&f, 42, app) == 1 && !app[0]);
+    f.bytes[6] = GLANCE_APP;
+    memset(f.bytes + 8, 'a', GLANCE_APP);
+    f.len = 8 + GLANCE_APP;
+    assert(glance_decode_app(&f, 42, app) == 1 && !app[0]);
+}
+
 int main(void)
 {
+    test_notification_rules();
+    test_app_attribute();
     test_key_wake_after_call();
+    test_key_single_action_per_press();
     test_disconnect_keys();
     test_disconnect();
     test_settings();
+    test_quick_controls();
     test_disconnect_settings();
     test_settings_upgrade_and_display();
     test_home_preview();
     ancs_initial_sync();
-    inbox_order(); inbox_navigation(); fragments(); text(); emoji_text(); proximity(); battery_warnings(); incoming_call();
+    inbox_order(); inbox_navigation(); fragments(); text(); emoji_text(); proximity();
+    battery_icon_levels(); battery_warnings(); incoming_call();
     puts("Glance model: PASS");
 }

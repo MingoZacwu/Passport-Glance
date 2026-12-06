@@ -10,6 +10,7 @@
 #include "esp_timer.h"
 #include "driver/gpio.h"
 #include "freertos/task.h"
+#include <stdatomic.h>
 
 static const char *TAG = "bsp_btn";
 
@@ -19,6 +20,8 @@ static button_handle_t s_btn[BSP_BTN_COUNT];
 static bsp_btn_cb_t    s_cb;
 static void           *s_user;
 static volatile bool   s_ready;
+static bool s_edges;
+static atomic_bool s_fast_taps;
 
 // ADC1 是 unit 级独占资源:iot_button 与 bsp_button_read_mv() 必须共用同一个 oneshot
 // 句柄。谁第二个调 adc_oneshot_new_unit() 谁就拿到 "adc1 is already in use"。
@@ -46,7 +49,9 @@ typedef struct {
     int locked;          // key currently reported as pressed, or -1
     int candidate;       // differing window being timed, or -1 when none is pending
     int64_t since_us;    // when the candidate window was first seen
+    int64_t pressed_us;  // when the current key first entered its stable window
     bool pending;        // a candidate is being timed
+    bool clean_release;  // candidate is idle voltage, not an ADC failure
 } bsp_btn_decoder_t;
 static bsp_btn_decoder_t s_decoder = { .locked = -1, .candidate = -1 };
 static volatile uint32_t s_glitches;
@@ -64,8 +69,9 @@ static void decoder_reset(bsp_btn_decoder_t *d) {
     *d = (bsp_btn_decoder_t){ .locked = -1, .candidate = -1 };
 }
 
-// Feed one sample's window; returns the decoded key. Pure logic for host tests.
-static int decoder_feed(bsp_btn_decoder_t *d, int window, int64_t now_us) {
+// Feed one ADC sample; returns the decoded key. A failed sample is not a clean release.
+static int decoder_feed(bsp_btn_decoder_t *d, int mv, int64_t now_us, bool fast_taps) {
+    const int window = window_of(mv);
     if (window == d->locked) {
         // A different reading that did not last was a contact glitch: absorbed.
         if (d->pending && d->locked >= 0) ++s_glitches;
@@ -73,14 +79,20 @@ static int decoder_feed(bsp_btn_decoder_t *d, int window, int64_t now_us) {
         d->candidate = -1;
         return d->locked;
     }
-    if (!d->pending || window != d->candidate) {
+    const bool clean_release = mv >= BSP_BTN_MV_RELEASED_MIN;
+    if (!d->pending || window != d->candidate || (fast_taps && clean_release != d->clean_release)) {
         d->pending = true;
         d->candidate = window;
+        d->clean_release = clean_release;
         d->since_us = now_us;
     }
-    const int64_t need_us = (int64_t)(d->locked < 0 ? BSP_BTN_CONFIRM_MS : BSP_BTN_HOLD_MS) * 1000;
+    const bool tap_release = fast_taps && d->locked >= 0 && clean_release &&
+        d->since_us - d->pressed_us < BSP_BTN_TAP_MAX_DOWN_MS * 1000LL;
+    const int64_t need_us = (d->locked < 0 ? BSP_BTN_CONFIRM_MS :
+        tap_release ? BSP_BTN_TAP_RELEASE_MS : BSP_BTN_HOLD_MS) * 1000LL;
     if (now_us - d->since_us >= need_us) {
         d->locked = d->candidate;
+        if (d->locked >= 0) d->pressed_us = d->since_us;
         d->pending = false;
         d->candidate = -1;
     }
@@ -111,7 +123,7 @@ static uint8_t button_level(button_driver_t *driver) {
                                          &s_sample_mv) != ESP_OK) {
             s_sample_mv = -1;
         }
-        (void)decoder_feed(&s_decoder, window_of(s_sample_mv), now);
+        (void)decoder_feed(&s_decoder, s_sample_mv, now, atomic_load_explicit(&s_fast_taps, memory_order_relaxed));
     }
     return s_decoder.locked == (int)button->index ? BUTTON_ACTIVE : BUTTON_INACTIVE;
 }
@@ -142,6 +154,7 @@ static esp_err_t button_cleanup(void) {
     s_cb = NULL;
     s_user = NULL;
     s_ready = false;
+    atomic_store_explicit(&s_fast_taps, false, memory_order_relaxed);
     s_sample_valid = false;
     decoder_reset(&s_decoder);
 
@@ -185,17 +198,22 @@ static esp_err_t button_cleanup(void) {
     return first_err;
 }
 
-static esp_err_t register_callbacks(button_handle_t button, void *index) {
+static esp_err_t register_callbacks(button_handle_t button, void *index, bool edges) {
     esp_err_t e = iot_button_register_cb(button, BUTTON_PRESS_DOWN, NULL, cb_press, index);
-    if (e == ESP_OK) e = iot_button_register_cb(button, BUTTON_SINGLE_CLICK, NULL, cb_click, index);
-    if (e == ESP_OK) e = iot_button_register_cb(button, BUTTON_DOUBLE_CLICK, NULL, cb_double, index);
+    if (!edges && e == ESP_OK) e = iot_button_register_cb(button, BUTTON_SINGLE_CLICK, NULL, cb_click, index);
+    if (!edges && e == ESP_OK) e = iot_button_register_cb(button, BUTTON_DOUBLE_CLICK, NULL, cb_double, index);
     if (e == ESP_OK) e = iot_button_register_cb(button, BUTTON_LONG_PRESS_START, NULL, cb_long, index);
     if (e == ESP_OK) e = iot_button_register_cb(button, BUTTON_PRESS_UP, NULL, cb_release, index);
     return e;
 }
 
-esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
+void bsp_button_set_fast_taps(bool enabled) {
+    atomic_store_explicit(&s_fast_taps, enabled, memory_order_relaxed);
+}
+
+static esp_err_t button_init(bsp_btn_cb_t cb, void *user, bool edges) {
     if (s_ready) {
+        if (edges != s_edges) return ESP_ERR_INVALID_STATE;
         s_cb = cb;
         s_user = user;
         return ESP_OK;
@@ -247,10 +265,11 @@ esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
             .base = { .get_key_level = button_level, .del = button_driver_delete },
             .index = (unsigned)i,
         };
-        // 判定门限由 BSP 显式下发(见 bsp_pins.h):组件 Kconfig 默认的长按 1500ms 偏迟钝。
+        // Edge clients do not use repeat gestures. A nonzero 1 ms maps to one
+        // component tick, so a fresh ADC-confirmed tap cannot enter its repeat state.
         const button_config_t bc = {
-            .short_press_time = BSP_BTN_SHORT_PRESS_MS,
-            .long_press_time  = BSP_BTN_LONG_PRESS_MS,
+            .short_press_time = edges ? 1 : BSP_BTN_SHORT_PRESS_MS,
+            .long_press_time = BSP_BTN_LONG_PRESS_MS,
         };
         esp_err_t e = iot_button_create(&bc, &s_drivers[i].base, &s_btn[i]);
         if (e != ESP_OK || !s_btn[i]) {
@@ -261,7 +280,7 @@ esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
             return e;
         }
         void *idx = (void *)(intptr_t)i;
-        e = register_callbacks(s_btn[i], idx);
+        e = register_callbacks(s_btn[i], idx, edges);
         if (e != ESP_OK) {
             ESP_LOGE(TAG, "按键 %d 回调注册失败: %s", i, esp_err_to_name(e));
             (void)button_cleanup();
@@ -271,10 +290,19 @@ esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
 
     s_sample_valid = false;
     decoder_reset(&s_decoder);
+    s_edges = edges;
     s_ready = true;
-    ESP_LOGI(TAG, "按键就绪:ADC1_CH%d 三键分压,短按 %dms 长按 %dms",
-             BSP_BTN_ADC_CHANNEL, BSP_BTN_SHORT_PRESS_MS, BSP_BTN_LONG_PRESS_MS);
+    ESP_LOGI(TAG, "Buttons ready: ADC1_CH%d, %s, hold %dms", BSP_BTN_ADC_CHANNEL,
+             edges ? "edges" : "click/double", BSP_BTN_LONG_PRESS_MS);
     return ESP_OK;
+}
+
+esp_err_t bsp_button_init(bsp_btn_cb_t cb, void *user) {
+    return button_init(cb, user, false);
+}
+
+esp_err_t bsp_button_init_edges(bsp_btn_cb_t cb, void *user) {
+    return button_init(cb, user, true);
 }
 
 uint32_t bsp_button_glitch_count(void) {

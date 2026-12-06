@@ -6,7 +6,10 @@
 LV_FONT_DECLARE(glance_font);
 LV_FONT_DECLARE(glance_display_24);
 LV_FONT_DECLARE(glance_display_36);
+LV_FONT_DECLARE(glance_hint_14);
 extern const lv_image_dsc_t glance_broken_link;
+extern const lv_image_dsc_t glance_quick_bell, glance_quick_silent, glance_quick_lock, glance_quick_sun,
+                            glance_quick_speaker, glance_quick_wake, glance_quick_gear;
 #define BG 0x09171F
 #define PANEL 0x142932
 #define EDGE 0x354B54
@@ -15,6 +18,10 @@ extern const lv_image_dsc_t glance_broken_link;
 #define MINT 0xA4EECF
 #define GOLD 0xFFC480
 #define CORAL 0xFF716A
+#define MUTE_RED 0xFF797D
+#define MUTE_TINT 0x3F2D34 // MUTE_RED at 22% over BG, as in the approved SVG.
+#define MUTE_EDGE 0x70434B
+#define DISABLED 0x829398
 #define CHARSET_HINT "当前通知字符集\n无法显示，请到手机查看"
 
 static lv_obj_t *screen, *scroller;
@@ -24,7 +31,8 @@ static const char *const settings[SETTING_COUNT] = {
     [SOUND] = "静音模式", [RINGTONE] = "铃声", [VOLUME] = "提示音量",
     [DISCONNECT_ALERT] = "断连提醒", [DISCONNECT_SOUND] = "断连提示音",
     [BRIGHTNESS] = "屏幕亮度", [TIMEOUT] = "自动熄屏", [LIMIT] = "保留上限", [WAKE] = "通知亮屏",
-    [HIDE_WAKE_BODY] = "亮屏隐藏正文", [PREVIEW] = "首页预览", [PAIR] = "iPhone 配对", [OPEN_ABOUT] = "关于",
+    [HIDE_WAKE_BODY] = "亮屏隐藏正文", [PREVIEW] = "首页预览", [OPEN_RULES] = "通知规则",
+    [OPEN_SECURITY] = "安全", [PAIR] = "iPhone 配对", [OPEN_ABOUT] = "关于",
 };
 
 static lv_obj_t *block(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius)
@@ -83,24 +91,28 @@ static void footer(const char *left, const char *end)
     if (end) right(120, 287, 104, MINT, end);
 }
 
+static void centered(int x, int y, int w, uint32_t color, const char *value);
+
 static void home_footer(const glance_view_t *v, bool hidden)
 {
     rule(255);
-    if (v->resume_on_key) {
+    const bool checking = v->guard == GLANCE_GUARD_CHECKING;
+    const uint32_t ink = checking ? DISABLED : MUTED;
+    if (!checking && v->resume_on_key) {
         right(125, 261, 99, MINT, "按键 返回");
         return;
     }
-    text(16, 261, 111, MUTED, "上下 浏览");
-    if (v->count) right(125, 261, 99, MINT, hidden ? "OK 显示" : "OK 详情");
-    text(16, 285, 38, MUTED, "长按");
-    label(screen, 57, 290, 13, &lv_font_montserrat_14, MUTED, LV_SYMBOL_UP);
-    text(70, 285, 37, MUTED, "清除");
+    text(16, 261, 111, ink, "上下 浏览");
+    if (checking || v->count) right(125, 261, 99, checking ? DISABLED : MINT, hidden ? "OK 显示" : "OK 详情");
+    text(16, 285, 38, ink, "长按");
+    label(screen, 57, 290, 13, &lv_font_montserrat_14, ink, LV_SYMBOL_UP);
+    text(70, 285, 37, ink, "清除");
     block(screen, 108, 286, 1, 18, EDGE, 0);
-    label(screen, 112, 289, 24, &lv_font_montserrat_14, MUTED, "OK");
-    text(137, 285, 36, MUTED, "设置");
+    label(screen, 112, 289, 24, &lv_font_montserrat_14, ink, "OK");
+    text(137, 285, 36, ink, "设置");
     block(screen, 173, 286, 1, 18, EDGE, 0);
-    label(screen, 178, 289, 13, &lv_font_montserrat_14, MUTED, LV_SYMBOL_DOWN);
-    text(187, 285, 40, MUTED, "工具");
+    label(screen, 178, 289, 13, &lv_font_montserrat_14, ink, LV_SYMBOL_DOWN);
+    text(187, 285, 40, ink, "工具");
 }
 
 #define HEADER_RULE_Y 45
@@ -122,12 +134,20 @@ static void heading(const char *title, bool can_go_back)
 
 static void battery_icon(int soc, bool muted)
 {
-    const uint32_t ink = soc >= 0 && soc <= 20 ? CORAL : MUTED;
-    block(screen, 192, 19, 27, 15, ink, 4);
-    block(screen, 194, 21, 23, 11, BG, 2);
-    block(screen, 219, 23, 3, 7, ink, 1);
-    unsigned segments = soc < 0 ? 0 : soc >= 90 ? 4 : soc > 50 ? 3 : soc > 20 ? 2 : 1;
-    for (unsigned i = 0; i < segments; ++i) block(screen, 196 + 5*i, 23, 4, 7, ink, 1);
+    const int x = 192, y = 19;
+    const glance_battery_icon_t icon = glance_battery_icon(soc);
+    const uint32_t ink = icon.low ? CORAL : MUTED;
+    block(screen, x, y, 27, 15, ink, 4);
+    block(screen, x + 2, y + 2, 23, 11, BG, 2);
+    block(screen, x + 27, y + 4, 3, 7, ink, 1);
+    if (icon.critical) {
+        // Break both edges so the mark can use the full height of the shell.
+        block(screen, x + 10, y, 7, 15, BG, 0);
+        block(screen, x + 12, y, 3, 9, WHITE, 1);
+        block(screen, x + 12, y + 12, 3, 3, WHITE, LV_RADIUS_CIRCLE);
+    } else {
+        for (unsigned i = 0; i < icon.segments; ++i) block(screen, x + 4 + 5*i, y + 4, 4, 7, ink, 1);
+    }
     if (muted) {
         label(screen, 166, 19, 18, &lv_font_montserrat_14, MUTED, LV_SYMBOL_BELL);
         for (int i = 0; i < 13; ++i) block(screen, 166 + i, 19 + i, 3, 2, BG, 0);
@@ -164,14 +184,11 @@ static const char *status(glance_link_t link)
 
 static const char *category(uint8_t type)
 {
-    switch (type) {
-    case 1: case 2: case 3: return "来电";
-    case 4: return "社交";
-    case 5: return "日历";
-    case 6: return "邮件";
-    case 9: return "健康";
-    default: return "通知";
-    }
+    static const char *const names[GLANCE_CATEGORY_COUNT] = {
+        "其他", "来电", "未接来电", "语音留言", "社交", "日程", "邮件", "新闻", "健康与健身", "商业与财务",
+        "位置", "娱乐",
+    };
+    return names[glance_category(type)];
 }
 
 static const char *category_symbol(uint8_t type)
@@ -180,14 +197,51 @@ static const char *category_symbol(uint8_t type)
     case 1: case 2: case 3: return LV_SYMBOL_CALL;
     case 5: return LV_SYMBOL_LIST;
     case 6: return LV_SYMBOL_ENVELOPE;
-    case 9: return LV_SYMBOL_PLUS;
+    case 8: return LV_SYMBOL_PLUS;
     default: return LV_SYMBOL_BELL;
     }
 }
 
-enum { NOTICE_ICON_SIZE = 32 };
+enum { NOTICE_ICON_SIZE = 32, SILENT_BADGE_SIZE = 16, SILENT_BADGE_OFFSET = 22 };
 
-static void icon(int x, int y, const glance_notice_t *notice)
+// Native-size binary A8 pixels: no resampling or fractional-coverage strokes.
+// The diagonal advances one pixel per row and is up to three pixels wide.
+#define BADGE_PIXEL(row, bit) ((row) & (1u << (bit)) ? 255 : 0)
+#define BADGE_ROW(row) \
+    BADGE_PIXEL(row, 15), BADGE_PIXEL(row, 14), BADGE_PIXEL(row, 13), BADGE_PIXEL(row, 12), \
+    BADGE_PIXEL(row, 11), BADGE_PIXEL(row, 10), BADGE_PIXEL(row, 9), BADGE_PIXEL(row, 8), \
+    BADGE_PIXEL(row, 7), BADGE_PIXEL(row, 6), BADGE_PIXEL(row, 5), BADGE_PIXEL(row, 4), \
+    BADGE_PIXEL(row, 3), BADGE_PIXEL(row, 2), BADGE_PIXEL(row, 1), BADGE_PIXEL(row, 0)
+static const LV_ATTRIBUTE_MEM_ALIGN uint8_t silent_badge_pixels[] = {
+    BADGE_ROW(0x0000), // ................
+    BADGE_ROW(0x0000), // ................
+    BADGE_ROW(0x31C0), // ..##...###......
+    BADGE_ROW(0x3BE0), // ..###.#####.....
+    BADGE_ROW(0x1C70), // ...###...###....
+    BADGE_ROW(0x0E38), // ....###...###...
+    BADGE_ROW(0x1718), // ...#.###...##...
+    BADGE_ROW(0x1B98), // ...##.###..##...
+    BADGE_ROW(0x19DC), // ...##..###.###..
+    BADGE_ROW(0x30EC), // ..##....###.##..
+    BADGE_ROW(0x3070), // ..##.....###....
+    BADGE_ROW(0x3FF8), // ..###########...
+    BADGE_ROW(0x3FDC), // ..########.###..
+    BADGE_ROW(0x030E), // ......##....###.
+    BADGE_ROW(0x0186), // .......##....##.
+    BADGE_ROW(0x0000), // ................
+};
+#undef BADGE_ROW
+#undef BADGE_PIXEL
+_Static_assert(sizeof(silent_badge_pixels) == SILENT_BADGE_SIZE * SILENT_BADGE_SIZE, "Invalid badge dimensions");
+static const lv_image_dsc_t silent_badge_image = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
+               .w = SILENT_BADGE_SIZE, .h = SILENT_BADGE_SIZE, .stride = SILENT_BADGE_SIZE},
+    .data_size = sizeof(silent_badge_pixels), .data = silent_badge_pixels,
+};
+
+static void draw_mask_icon(lv_event_t *e);
+
+static void icon(int x, int y, const glance_notice_t *notice, uint32_t backdrop)
 {
     const uint8_t type = notice->category;
     const uint32_t bg = notice->unread ? 0x474031 : 0x243D46;
@@ -197,10 +251,19 @@ static void icon(int x, int y, const glance_notice_t *notice)
         block(screen, x+7, y+8, 18, 13, ink, 4);
         block(screen, x+9, y+19, 4, 5, ink, 1);
         for (int i = 0; i < 3; ++i) block(screen, x+10+5*i, y+13, 2, 2, bg, 1);
-        return;
+    } else {
+        lv_obj_t *o = label(screen, x, y+7, NOTICE_ICON_SIZE, &lv_font_montserrat_14, ink, category_symbol(type));
+        lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_CENTER, 0);
     }
-    lv_obj_t *o = label(screen, x, y+7, NOTICE_ICON_SIZE, &lv_font_montserrat_14, ink, category_symbol(type));
-    lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_CENTER, 0);
+    if (notice->rule_silent) {
+        // A matching knockout clears only the lower-right corner of the category tile.
+        const int left = x + SILENT_BADGE_OFFSET, top = y + SILENT_BADGE_OFFSET;
+        block(screen, left, top, 18, 18, backdrop, LV_RADIUS_CIRCLE);
+        lv_obj_t *glyph = block(screen, left+1, top+1, SILENT_BADGE_SIZE, SILENT_BADGE_SIZE, backdrop, 0);
+        lv_obj_set_style_bg_opa(glyph, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_text_color(glyph, lv_color_hex(0xC1CED0), 0);
+        lv_obj_add_event_cb(glyph, draw_mask_icon, LV_EVENT_DRAW_MAIN, (void *)&silent_badge_image);
+    }
 }
 
 // Incoming UTF-8 has been validated in the protocol layer. Make the fallback
@@ -266,17 +329,102 @@ static void notice_metadata(const glance_view_t *v, int x, int y, int width)
     text(x + name_width + gap, y, time_size.x + 1, MUTED, when);
 }
 
+static void lock_symbol(int x, int y, uint32_t ink)
+{
+    block(screen, x+3, y, 10, 12, ink, 5);
+    block(screen, x+5, y+2, 6, 8, PANEL, 3);
+    block(screen, x, y+7, 16, 11, ink, 3);
+    block(screen, x+2, y+9, 12, 7, PANEL, 2);
+}
+
+static void pin_dots(int y, unsigned count)
+{
+    for (unsigned i = 0; i < GLANCE_PIN_LENGTH; ++i) {
+        const int x = 69 + 30*i;
+        block(screen, x, y, 12, 12, i < count ? MINT : DISABLED, 6);
+        if (i >= count) block(screen, x+1, y+1, 10, 10, PANEL, 5);
+    }
+}
+
+static void retry_text(const glance_view_t *v, int y)
+{
+    char value[12];
+    snprintf(value, sizeof(value), "%u", v->retry_seconds);
+    lv_obj_set_style_text_align(label(screen, 16, y, 208, &glance_display_36, GOLD, value), LV_TEXT_ALIGN_CENTER, 0);
+}
+
+static void checking_card(const glance_view_t *v)
+{
+    right(177, 64, 39, DISABLED, "...");
+    block(screen, 25, 112, 32, 32, EDGE, 8);
+    block(screen, 66, 114, 76, 7, EDGE, 3);
+    block(screen, 66, 132, 103, 7, EDGE, 3);
+    block(screen, 25, 160, 164, 7, EDGE, 3);
+    block(screen, 25, 181, 116, 7, EDGE, 3);
+    home_footer(v, false);
+}
+
+static void locked_notice(const glance_view_t *v)
+{
+    status_strip(v);
+    block(screen, 12, 56, 216, 192, PANEL, 10);
+    block(screen, 12, 68, 3, 21, GOLD, 1);
+    text(24, 65, 98, WHITE, "通知");
+    lock_symbol(200, 67, MINT);
+    block(screen, 24, 94, 192, 1, EDGE, 0);
+    icon(104, 121, &v->detail, PANEL);
+    char app[GLANCE_NAME * 2];
+    source(&v->detail, app);
+    lv_obj_t *name = fit(24, 170, 192, MINT, app);
+    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+    centered(16, 205, 208, MUTED, "解锁后查看内容");
+    rule(255);
+    right(125, 270, 99, MINT, "OK 查看");
+}
+
+static void unlock_page(const glance_view_t *v)
+{
+    status_strip(v);
+    block(screen, 95, 59, 50, 50, PANEL, 25);
+    lock_symbol(112, 75, MINT);
+    const bool unavailable = v->security_message == GLANCE_SECURITY_UNAVAILABLE;
+    const bool waiting = v->retry_seconds != 0;
+    if (unavailable) {
+        centered(16, 126, 208, GOLD, "无法读取密码设置");
+        centered(16, 164, 208, MUTED, "请重启设备后重试");
+    } else if (waiting) {
+        centered(16, 122, 208, WHITE, "输错次数过多");
+        retry_text(v, 152);
+        centered(16, 201, 208, MUTED, "秒后可继续输入");
+    } else {
+        if (v->security_message == GLANCE_SECURITY_WRONG) centered(16, 127, 208, GOLD, "密码错误，请重试");
+        else centered(16, 127, 208, WHITE, "输入密码");
+        pin_dots(173, v->pin_count);
+        static const char *const keys[] = {LV_SYMBOL_UP, LV_SYMBOL_DOWN, "OK"};
+        for (unsigned i = 0; i < 3; ++i) {
+            const int x = 55 + 48*i;
+            block(screen, x, 217, 34, 24, PANEL, 5);
+            lv_obj_set_style_text_align(label(screen, x, 220, 34, &lv_font_montserrat_14, MUTED, keys[i]),
+                                        LV_TEXT_ALIGN_CENTER, 0);
+        }
+    }
+    rule(271);
+    text(16, 280, 100, waiting || unavailable ? DISABLED : MUTED, "短按 输入");
+    right(104, 280, 120, waiting || unavailable ? DISABLED : MINT, "长按 OK 清空");
+}
+
 static void home(const glance_view_t *v)
 {
     char tmp[32];
     status_strip(v);
     block(screen, 12, 56, 216, 192, PANEL, 10);
-    block(screen, 12, 68, 3, 21, v->detail.unread ? GOLD : MINT, 1);
+    block(screen, 12, 68, 3, 21, v->guard == GLANCE_GUARD_OPEN && v->detail.unread ? GOLD : MINT, 1);
     text(24, 65, 98, WHITE, "通知");
+    block(screen, 24, 94, 192, 1, EDGE, 0);
+    if (v->guard == GLANCE_GUARD_CHECKING) { checking_card(v); return; }
     if (v->count) snprintf(tmp, sizeof(tmp), "%u / %u", v->selected + 1, v->count);
     else snprintf(tmp, sizeof(tmp), "—");
     right(151, 65, 65, MUTED, tmp);
-    block(screen, 24, 94, 192, 1, EDGE, 0);
     const bool hidden = v->home_preview == GLANCE_PREVIEW_PRIVATE;
     if (v->count) {
         const bool preview = v->home_preview == GLANCE_PREVIEW_CONTENT;
@@ -288,7 +436,7 @@ static void home(const glance_view_t *v)
         const int title_y = header_top + line_height + 1;
         const int center_y = (header_top + title_y + line_height) / 2;
         // Anchor the icon once; center either one metadata line or the two-line group beside it.
-        icon(25, center_y - NOTICE_ICON_SIZE / 2, &v->detail);
+        icon(25, center_y - NOTICE_ICON_SIZE / 2, &v->detail, PANEL);
         notice_metadata(v, 66, has_title ? header_top : center_y - line_height / 2, 149);
         if (preview) {
             if (has_title) fit(66, title_y, 149, WHITE, clean);
@@ -315,7 +463,7 @@ static void detail(const glance_view_t *v, int32_t scroll)
 {
     heading("通知详情", true);
     char textbuf[GLANCE_BODY*2];
-    icon(16, 66, &v->detail);
+    icon(16, 66, &v->detail, BG);
     notice_metadata(v, 58, 71, 166);
     rule(108);
     scroller = block(screen, 16, 120, 208, 150, BG, 0);
@@ -335,40 +483,300 @@ static void detail(const glance_view_t *v, int32_t scroll)
     lv_obj_update_layout(scroller);
     lv_obj_scroll_to_y(scroller, scroll, LV_ANIM_OFF);
     footer("上下 滚动", NULL);
+    right(98, 287, 126, MINT, "长按下 规则");
+}
+
+static const char *rule_value(uint8_t value, bool app)
+{
+    if (value == RULE_SILENT) return "静默通知";
+    if (value == RULE_BLOCK) return "屏蔽";
+    return app ? "跟随类别" : "提醒并收录";
+}
+
+static uint32_t rule_ink(uint8_t value) { return value == RULE_BLOCK ? GOLD : MINT; }
+
+static void rule_highlight(int y, int height, uint32_t fill)
+{
+    block(screen, 12, y, 216, height, fill, 6);
+    block(screen, 13, y+5, 4, height-10, MINT, 2);
+}
+
+static void rule_app_name(const glance_app_rule_t *app, char name[GLANCE_NAME * 2])
+{
+    const char *s = app->name;
+    if (!*s) {
+        const char *suffix = strrchr(app->app, '.');
+        s = suffix && suffix[1] ? suffix + 1 : app->app;
+    }
+    display_string(name, GLANCE_NAME * 2, s, true);
+    if (!*name) strcpy(name, "未知 App");
+}
+
+static void rule_list_row(int y, bool selected, const char *name, const char *value, uint32_t ink)
+{
+    if (selected) rule_highlight(y, 29, PANEL);
+    fit(23, y+4, 105, WHITE, name);
+    right(129, y+4, 88, ink, value);
+}
+
+static void rules_page(const glance_view_t *v)
+{
+    heading("通知规则", true);
+    rule_list_row(60, v->rule_row == 0, "类别规则", ">", MINT);
+    rule_list_row(91, v->rule_row == 1, "App 规则", ">", MINT);
+    rule_list_row(122, v->rule_row == 2, "通知提醒", v->rules->important_only ? "仅重要" : "按规则", MINT);
+    footer(v->rule_error ? "保存失败" : "上下 选择", v->rule_row < 2 ? "OK 打开" : "OK 切换");
+}
+
+static void rule_card(int y, const char *title, const char *target, const char *name,
+                      const char *value, uint32_t ink, bool selected)
+{
+    block(screen, 12, y, 216, 78, PANEL, 8);
+    text(24, y+7, 82, MUTED, title);
+    lv_obj_t *label = fit(106, y+7, 110, WHITE, target);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_RIGHT, 0);
+    // Highlight the editable value row only, never the name/category above it.
+    if (selected) rule_highlight(y+38, 36, 0x28505A);
+    text(24, y+46, 100, selected ? MINT : WHITE, name);
+    right(126, y+46, 90, ink, value);
+}
+
+static void rule_context(const glance_view_t *v)
+{
+    heading("通知规则", true);
+    char name[GLANCE_NAME * 2];
+    rule_app_name(v->rule_app, name);
+    const bool known = v->rule_app->app[0] != 0;
+    rule_card(60, "此 App", name, "App 规则", known ? rule_value(v->app_draft, true) : "不可设置",
+              known ? rule_ink(v->app_draft) : MUTED, v->rule_row == 0);
+    rule_card(148, "通知类别", category(v->rule_category), "类别规则", rule_value(v->category_draft, false),
+              rule_ink(v->category_draft), v->rule_row == 1);
+    text(16, 242, 208, DISABLED, "App 规则优先于类别规则");
+    if (v->rule_error == 2) footer("名额已满", "先删旧规则");
+    else if (v->rule_error) footer("保存失败", "长按OK重试");
+    else footer("上下 选择", "OK 切换");
+}
+
+static void rule_categories(const glance_view_t *v)
+{
+    heading("类别规则", true);
+    const unsigned first = v->rule_row < 7 ? 0 : v->rule_row - 6;
+    for (unsigned row = first; row < first + 7 && row < GLANCE_CATEGORY_COUNT; ++row) {
+        const uint8_t type = (row + 1) % GLANCE_CATEGORY_COUNT;
+        const uint8_t value = v->rules->category[type];
+        rule_list_row(60 + 31*(row-first), row == v->rule_row, category(type),
+                      row ? rule_value(value, false) : "单独处理", row ? rule_ink(value) : MUTED);
+    }
+    footer(v->rule_error ? "保存失败" : "上下 选择", "OK 切换");
+}
+
+static void rule_apps(const glance_view_t *v)
+{
+    heading("App 规则", true);
+    char capacity[16];
+    snprintf(capacity, sizeof(capacity), "%u / %u", (unsigned)v->rules->count, (unsigned)GLANCE_APP_RULE_MAX);
+    text(23, 56, 121, MUTED, "已设置的 App");
+    right(145, 56, 72, MUTED, capacity);
+    if (!v->rules->count) {
+        text(23, 104, 194, WHITE, "没有已设置的 App 规则");
+        text(23, 146, 194, MUTED, "在通知详情中长按下键添加。");
+        return;
+    }
+    const unsigned first = v->rule_row < 6 ? 0 : v->rule_row - 5;
+    for (unsigned row = first; row < first + 6 && row < v->rules->count; ++row) {
+        const glance_app_rule_t *app = &v->rules->apps[row];
+        char name[GLANCE_NAME * 2];
+        rule_app_name(app, name);
+        rule_list_row(91 + 31*(row-first), row == v->rule_row, name, rule_value(app->rule, true), rule_ink(app->rule));
+    }
+    footer("上下 选择", "OK 管理");
+}
+
+static void rule_app_edit(const glance_view_t *v)
+{
+    heading("管理 App 规则", true);
+    char name[GLANCE_NAME * 2];
+    rule_app_name(v->rule_app, name);
+    fit(23, 60, 194, WHITE, name);
+    for (unsigned i = 0; i < RULE_COUNT; ++i) {
+        const uint8_t option = (i + 1) % RULE_COUNT;
+        const int y = 97 + 34*i;
+        if (v->app_draft == option) rule_highlight(y, 29, PANEL);
+        text(23, y+4, 190, option == RULE_DEFAULT ? GOLD : WHITE,
+             option == RULE_DEFAULT ? "删除规则" : rule_value(option, true));
+    }
+    if (v->app_draft == RULE_DEFAULT) text(23, 219, 194, MUTED, "删除后跟随类别规则");
+    footer(v->rule_error ? "保存失败" : "上下 选择", v->app_draft == RULE_DEFAULT ? "OK 删除" : "OK 保存");
+}
+
+static void draw_mask_icon(lv_event_t *e)
+{
+    lv_obj_t *obj = lv_event_get_target_obj(e);
+    lv_area_t area;
+    lv_obj_get_coords(obj, &area);
+    lv_draw_image_dsc_t image;
+    lv_draw_image_dsc_init(&image);
+    image.src = lv_event_get_user_data(e);
+    image.recolor = lv_obj_get_style_text_color(obj, 0); // Tint the A8 coverage mask.
+    lv_draw_image(lv_event_get_layer(e), &image, &area);
+}
+
+static void quick_controls(const glance_view_t *v)
+{
+    static const lv_image_dsc_t *const icons[QUICK_COUNT] = {
+        [QUICK_MUTE] = &glance_quick_bell, [QUICK_LOCK] = &glance_quick_lock, [QUICK_BRIGHTNESS] = &glance_quick_sun,
+        [QUICK_VOLUME] = &glance_quick_speaker, [QUICK_WAKE] = &glance_quick_wake, [QUICK_SETTINGS] = &glance_quick_gear,
+    };
+    enum { TILE_W = 104, TILE_H = 80, COLUMN_GAP = 8, ROW_GAP = 6 };
+    heading("快捷控制", true);
+    if (v->save_failed) right(96, 16, 76, GOLD, "保存失败");
+    for (enum glance_quick_item item = QUICK_MUTE; item < QUICK_COUNT; ++item) {
+        const enum glance_setting setting = glance_quick_setting(item);
+        const glance_level_meter_t meter = glance_setting_meter(&v->settings, setting);
+        const bool enabled = glance_quick_enabled(&v->settings, v->password_enabled, item);
+        const bool muted = item == QUICK_MUTE && !v->settings.sound;
+        const bool wake_on = item == QUICK_WAKE && v->settings.wake;
+        const bool selected = enabled && v->quick_item == item;
+        const uint32_t ink = !enabled ? DISABLED : muted ? MUTE_RED : wake_on ? MINT : WHITE;
+        const uint32_t bg = !enabled ? 0x1A2328 : muted ? MUTE_TINT : wake_on ? 0x254B3E : PANEL;
+        const uint32_t border = selected ? (muted ? MUTE_RED : MINT) : !enabled ? 0x303B41 :
+                                muted ? MUTE_EDGE : wake_on ? 0x446F5D : EDGE;
+        const int x = 12 + (int)(item % 2) * (TILE_W + COLUMN_GAP);
+        const int y = HEADER_RULE_Y + 9 + (int)(item / 2) * (TILE_H + ROW_GAP);
+        lv_obj_t *tile = block(screen, x, y, TILE_W, TILE_H, bg, 11);
+        lv_obj_set_style_border_width(tile, selected ? 2 : 1, 0);
+        lv_obj_set_style_border_color(tile, lv_color_hex(border), 0);
+
+        const lv_image_dsc_t *icon = muted ? &glance_quick_silent : icons[item];
+        lv_obj_t *slot = block(screen, x + (TILE_W - icon->header.w)/2, y + (meter.count ? 8 : 14),
+                               icon->header.w, icon->header.h, bg, 0);
+        lv_obj_set_style_bg_opa(slot, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_text_color(slot, lv_color_hex(ink), 0);
+        lv_obj_add_event_cb(slot, draw_mask_icon, LV_EVENT_DRAW_MAIN, (void *)icon);
+        const char *name = item == QUICK_LOCK ? "手动锁定" : item == QUICK_SETTINGS ? "系统设置" : settings[setting];
+        centered(x, y + (meter.count ? 39 : 47), TILE_W, ink, name);
+        const int start = x + (TILE_W - ((int)meter.count * 14 - 2))/2;
+        for (int i = 0; i < meter.count; ++i)
+            block(screen, start + 14*i, y + 66, 12, 4, i < meter.lit ? MINT : enabled ? 0x4D666D : 0x455458, 2);
+    }
 }
 
 static void settings_page(const glance_view_t *v)
 {
-    heading("设置", true);
+    heading("系统设置", true);
     char timeout[24], limit[24];
     if (v->settings.timeout) snprintf(timeout, sizeof(timeout), "%u 秒", v->settings.timeout);
     else snprintf(timeout, sizeof(timeout), "常亮");
     snprintf(limit, sizeof(limit), "%u 条", v->settings.limit);
     const char *const rings[GLANCE_TONE_COUNT] = {"松木", "木语", "微光"};
-    const char *const levels[GLANCE_BRIGHTNESS_COUNT] = {"低", "中", "高", "最高"};
     const char *values[SETTING_COUNT] = {
         [SOUND] = v->settings.sound ? "关" : "开", [RINGTONE] = rings[v->settings.ringtone],
-        [VOLUME] = levels[v->settings.volume], [BRIGHTNESS] = levels[v->settings.brightness],
         [DISCONNECT_ALERT] = v->settings.disconnect_alert ? "开" : "关",
         [DISCONNECT_SOUND] = v->settings.disconnect_sound ? "开" : "关",
         [TIMEOUT] = timeout, [LIMIT] = limit, [WAKE] = v->settings.wake ? "开" : "关",
         [HIDE_WAKE_BODY] = v->settings.hide_wake_body ? "开" : "关",
-        [PREVIEW] = v->settings.preview ? "完整" : "仅来源", [PAIR] = ">", [OPEN_ABOUT] = ">",
+        [PREVIEW] = v->settings.preview ? "完整" : "仅来源", [OPEN_RULES] = ">", [OPEN_SECURITY] = ">",
+        [PAIR] = ">", [OPEN_ABOUT] = ">",
     };
     enum { VISIBLE_SETTINGS = 7 };
     const unsigned first = v->setting < VISIBLE_SETTINGS ? 0 : v->setting + 1 - VISIBLE_SETTINGS;
     for (unsigned i = first; i < first + VISIBLE_SETTINGS && i < SETTING_COUNT; ++i) {
         int y = 60 + 31*(i-first);
-        if (v->setting == i) {
+        const bool selected = v->setting == i;
+        if (selected) {
             block(screen, 12, y, 216, 29, PANEL, 6);
             block(screen, 13, y+5, 3, 19, MINT, 1);
         }
         const bool enabled = glance_setting_enabled(&v->settings, i);
-        text(23, y+4, 128, enabled ? WHITE : 0x829398, settings[i]);
-        right(140, y+4, 77, enabled ? MINT : 0x829398, values[i]);
+        text(23, y+4, 128, !enabled ? DISABLED : selected ? MINT : WHITE, settings[i]);
+        const glance_level_meter_t meter = glance_setting_meter(&v->settings, i);
+        if (meter.count) {
+            for (int j = 0; j < meter.count; ++j) {
+                const int h = 5 + 4*j;
+                block(screen, 219 - 8*((int)meter.count - j), y + 20 - h, 6, h,
+                      j < meter.lit ? MINT : enabled ? 0x4D666D : 0x455458, 1);
+            }
+        } else right(140, y+4, 77, enabled ? MINT : DISABLED, values[i]);
     }
-    footer(v->save_failed ? "保存失败" : "上下 选择",
-           (v->setting == PAIR || v->setting == OPEN_ABOUT) ? "OK 打开" : "OK 切换");
+    const bool opens_page = v->setting == OPEN_RULES || v->setting == OPEN_SECURITY ||
+                            v->setting == PAIR || v->setting == OPEN_ABOUT;
+    const bool adjusts_level = v->setting == BRIGHTNESS || v->setting == VOLUME;
+    footer(v->save_failed ? "保存失败" : "上下 选择", opens_page ? "OK 打开" : adjusts_level ? "OK 调档" : "OK 切换");
+}
+
+static void security_page(const glance_view_t *v)
+{
+    heading("安全", true);
+    const bool enabled = v->password_enabled;
+    text(23, 53, 194, enabled ? MINT : MUTED, enabled ? "密码已启用" : "密码未启用");
+    static const char *const actions[] = {
+        [SECURITY_SET_OR_AUTO] = "离手机自动上锁", [SECURITY_RANGE] = "上锁距离",
+        [SECURITY_LOCK_NOW] = "立即上锁", [SECURITY_CHANGE] = "更改密码", [SECURITY_OFF] = "关闭密码",
+    };
+    static const char *const ranges[] = {
+        [GLANCE_RANGE_NEAR] = "近", [GLANCE_RANGE_MEDIUM] = "中", [GLANCE_RANGE_FAR] = "远",
+    };
+    unsigned visible = 0;
+    for (unsigned i = 0, count = enabled ? SECURITY_ROW_COUNT : 1; i < count; ++i) {
+        if (!v->automatic_lock && i == SECURITY_RANGE) continue;
+        const int y = 78 + 29*visible++;
+        const bool selected = i == v->security_row;
+        if (selected) {
+            block(screen, 12, y, 216, 27, PANEL, 6);
+            block(screen, 13, y+4, 3, 19, MINT, 1);
+        }
+        text(23, y+3, 159, selected ? MINT : WHITE, enabled ? actions[i] : "设置密码");
+        right(183, y+3, 34, MINT, !enabled ? ">" : i == SECURITY_SET_OR_AUTO ?
+              (v->automatic_lock ? "开" : "关") : i == SECURITY_RANGE ? ranges[v->lock_range] : ">");
+    }
+    if (v->security_message == GLANCE_SECURITY_PAIR) text(23, 237, 194, GOLD, "请先配对 iPhone");
+    else if (v->security_message == GLANCE_SECURITY_SAVE) text(23, 237, 194, GOLD, "保存失败，设置未更改");
+    else if (enabled && v->security_row == SECURITY_SET_OR_AUTO) {
+        block(screen, 16, 227, 208, 44, EDGE, 7);
+        block(screen, 17, 228, 206, 42, BG, 6);
+        label(screen, 24, 231, 192, &glance_hint_14, MUTED, "开启后，每次亮屏检查\n手机是否在附近。");
+    }
+    footer(enabled ? "上下 选择" : NULL,
+           enabled && (v->security_row == SECURITY_SET_OR_AUTO || v->security_row == SECURITY_RANGE) ? "OK 切换" : "OK 打开");
+}
+
+static void security_pin_page(const glance_view_t *v)
+{
+    const glance_pin_flow_t flow = v->pin_flow;
+    const bool off = flow == GLANCE_PIN_OFF || flow == GLANCE_PIN_OFF_CONFIRM;
+    heading(off ? "关闭密码" : flow == GLANCE_PIN_CHANGE ? "更改密码" :
+            flow == GLANCE_PIN_CONFIRM ? "确认密码" : "设置密码", false);
+    battery_icon(v->battery, !v->settings.sound);
+    block(screen, 96, 67, 48, 48, PANEL, 24);
+    lock_symbol(112, 82, MINT);
+    if (flow == GLANCE_PIN_OFF_CONFIRM) {
+        centered(16, 132, 208, WHITE, "关闭密码？");
+        centered(16, 176, 208, MUTED, "自动上锁也会关闭。");
+        footer("OK 确认", "长按 OK 取消");
+        return;
+    }
+    const bool waiting = v->retry_seconds != 0;
+    centered(16, 128, 208, WHITE, waiting ? "输错次数过多" : flow == GLANCE_PIN_NEW ? "输入新密码" :
+             flow == GLANCE_PIN_CONFIRM ? "再输一次" : "输入当前密码");
+    if (waiting) retry_text(v, 156);
+    else pin_dots(166, v->pin_count);
+    centered(16, 200, 208, v->security_message == GLANCE_SECURITY_MISMATCH ||
+             (!waiting && v->security_message == GLANCE_SECURITY_WRONG) ? GOLD : MUTED,
+             waiting ? "秒后可继续输入" : v->security_message == GLANCE_SECURITY_MISMATCH ? "两次不一致，请重新设置" :
+             v->security_message == GLANCE_SECURITY_WRONG ? "密码错误，请重试" :
+             flow == GLANCE_PIN_CONFIRM ? "两次一致后自动保存" : "短按四次，可重复按同一键");
+    if (!waiting) {
+        static const char *const keys[] = {LV_SYMBOL_UP, LV_SYMBOL_DOWN, "OK"};
+        for (unsigned i = 0; i < 3; ++i) {
+            const int x = 55 + 48*i;
+            block(screen, x, 229, 34, 25, PANEL, 5);
+            lv_obj_set_style_text_align(label(screen, x, 232, 34, &lv_font_montserrat_14, MUTED, keys[i]),
+                                        LV_TEXT_ALIGN_CENTER, 0);
+        }
+    }
+    rule(278);
+    text(16, 287, 104, waiting ? DISABLED : MUTED, "短按 输入");
+    right(104, 287, 120, MINT, "长按 OK 取消");
 }
 
 static void pairing(const glance_view_t *v)
@@ -531,11 +939,11 @@ static void centered(int x, int y, int w, uint32_t color, const char *value)
 
 static void tool_symbol(int x, int y, unsigned tool, uint32_t ink)
 {
-    if (tool == 0) {
+    if (tool == TOOLBOX_FIND_PHONE) {
         block(screen, x+8, y+8, 16, 16, ink, 8);
         block(screen, x+10, y+10, 12, 12, PANEL, 6);
         block(screen, x+14, y+14, 4, 4, ink, 2);
-    } else if (tool == 1) {
+    } else if (tool == TOOLBOX_CAMERA) {
         block(screen, x+8, y+12, 16, 11, ink, 3);
         block(screen, x+12, y+10, 7, 5, ink, 1);
         block(screen, x+13, y+14, 6, 6, PANEL, 3);
@@ -548,19 +956,22 @@ static void tool_symbol(int x, int y, unsigned tool, uint32_t ink)
 static void toolbox(const glance_view_t *v)
 {
     heading("工具箱", true);
-    static const char *const names[] = {"找手机", "遥控拍照", "音乐控制"};
-    static const char *const descriptions[] = {"看信号，找 iPhone", "iPhone 相机快门", "播放、切歌和音量"};
-    for (unsigned i = 0; i < 3; ++i) {
+    static const struct { const char *name, *description; } tools[TOOLBOX_ITEM_COUNT] = {
+        [TOOLBOX_FIND_PHONE] = {"找手机", "看信号，找 iPhone"},
+        [TOOLBOX_CAMERA] = {"遥控拍照", "iPhone 相机快门"},
+        [TOOLBOX_MUSIC] = {"音乐控制", "播放、切歌和音量"},
+    };
+    for (unsigned i = 0; i < TOOLBOX_ITEM_COUNT; ++i) {
         const int y = 61 + 65*i;
         const bool focus = v->tool == i;
         if (focus) {
             block(screen, 14, y, 212, 56, PANEL, 8);
-            block(screen, 14, y+9, 3, 38, MINT, 1);
+            block(screen, 14, y+7, 3, 42, MINT, 1);
         }
         block(screen, 24, y+12, 32, 32, 0x223945, 8);
         tool_symbol(24, y+12, i, focus ? MINT : MUTED);
-        text(66, y+5, 128, WHITE, names[i]);
-        text(66, y+29, 148, MUTED, descriptions[i]);
+        text(66, y+5, 128, WHITE, tools[i].name);
+        text(66, y+29, 148, MUTED, tools[i].description);
     }
     footer("上下 选择", "OK 打开");
 }
@@ -638,7 +1049,17 @@ void glance_ui_draw(const glance_view_t *v)
     case LOW_BATTERY: low_battery(v); break;
     case DISCONNECTED: disconnected(); break;
     case DETAIL: detail(v, scroll); break;
+    case QUICK_CONTROLS: quick_controls(v); break;
     case SETTINGS: settings_page(v); break;
+    case SECURITY: security_page(v); break;
+    case SECURITY_PIN: security_pin_page(v); break;
+    case LOCKED_NOTICE: locked_notice(v); break;
+    case UNLOCK: unlock_page(v); break;
+    case RULES: rules_page(v); break;
+    case RULE_CONTEXT: rule_context(v); break;
+    case RULE_CATEGORIES: rule_categories(v); break;
+    case RULE_APPS: rule_apps(v); break;
+    case RULE_APP_EDIT: rule_app_edit(v); break;
     case ABOUT: about(v); break;
     case TOOLBOX: toolbox(v); break;
     case CAMERA: camera(v); break;

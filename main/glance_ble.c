@@ -20,7 +20,6 @@
 #define PROC_TIMEOUT 32
 #define PAIR_TIMEOUT 180
 #define FAST_RECONNECT_MS 30000
-#define FLAG_SILENT 1
 #define CALL_TICKS (120000 / PERIOD_MS)
 #define BAS_LEVEL 0x2a19
 static const char *TAG = "glance_ble";
@@ -32,7 +31,7 @@ static const ble_uuid128_t ds = BLE_UUID128_INIT(0xfb,0x7b,0x7c,0xce,0x6a,0xb3,0
 enum phase { IDLE, GATT_SVC, GATT_CHRS, ANCS_SVC, ANCS_CHRS, DISC_DESC, SUBSCRIBE, READY };
 enum target { WATCH, DATA, SOURCE };
 struct remote_char { uint16_t val, end, cccd; };
-struct queued { uint32_t uid; };
+struct queued { uint32_t uid; uint8_t category, flags; bool added, existing, identified; };
 struct cached { char id[GLANCE_APP], name[GLANCE_NAME]; };
 static struct {
     uint16_t conn, lo, hi, control, ancs_lo, ancs_hi;
@@ -45,11 +44,11 @@ static struct {
     int64_t advertising_since, connected_at, source_ready_at;
     glance_proximity_t proximity;
     ble_addr_t peer;
-    struct queued queue[GLANCE_MAX];
+    struct queued queue[GLANCE_MAX], active;
     uint8_t count, name_slot;
     struct cached names[8];
     char query_app[GLANCE_APP];
-    uint8_t request; // 0 idle, 1 notice, 2 app display name, 3 call attributes, 4 decline
+    uint8_t request; // 0 idle, 1 notice, 2 app display name, 3 call attributes, 4 decline, 5 App ID only
     bool removed, call_label;
     uint8_t call_flags;
     uint32_t uid, call_serial, call_request, call_expiry, write_serial;
@@ -59,8 +58,8 @@ static struct {
 } s = {.conn = BLE_HS_CONN_HANDLE_NONE, .last_battery = -1};
 static struct ble_npl_callout timer;
 static atomic_int battery = -1;
-static atomic_bool repair, locate, screen_visible = true;
-static atomic_uint decline_token;
+static atomic_bool repair, locate, screen_visible = true, has_bond;
+static atomic_uint decline_token, wake_sample_token;
 static uint16_t battery_handle;
 static uint8_t own_addr;
 void ble_store_config_init(void);
@@ -95,6 +94,8 @@ void glance_ble_battery(int percent)
 void glance_ble_repair(void) { atomic_store(&repair, true); }
 void glance_ble_find_phone(bool enabled) { atomic_store(&locate, enabled); }
 void glance_ble_screen_visible(bool visible) { atomic_store(&screen_visible, visible); }
+void glance_ble_wake_check(uint32_t token) { atomic_store(&wake_sample_token, token); }
+bool glance_ble_has_bond(void) { return atomic_load(&has_bond); }
 void glance_ble_decline(uint32_t token) { atomic_store(&decline_token, token); }
 
 static void end_call(void)
@@ -259,15 +260,17 @@ static void discover(enum phase p)
     if (ble_gattc_disc_svc_by_uuid(s.conn, p == GATT_SVC ? BLE_UUID16_DECLARE(0x1801) : &ancs.u, service, NULL)) stalled();
 }
 
-static void pending_remove(uint32_t uid)
+static struct queued pending_remove(uint32_t uid)
 {
     for (unsigned i = 0; i < s.count; ++i) {
         if (s.queue[i].uid == uid) {
+            const struct queued previous = s.queue[i];
             --s.count;
             memmove(s.queue + i, s.queue + i + 1, (s.count - i) * sizeof(s.queue[0]));
-            break;
+            return previous;
         }
     }
+    return (struct queued){0};
 }
 
 static void from_source(const uint8_t data[8])
@@ -277,7 +280,11 @@ static void from_source(const uint8_t data[8])
     const bool added = data[0] == 0;
     const bool existing = added && glance_ancs_is_history(data[1], s.phase == READY,
                                                          esp_timer_get_time() - s.source_ready_at);
-    pending_remove(uid);
+    struct queued previous = pending_remove(uid);
+    if ((s.request == 1 || s.request == 5) && !s.removed && s.active.uid == uid) {
+        previous = s.active;
+        s.removed = true; // Consume the stale response without presenting it.
+    }
     if (s.call.token && s.call.uid == uid && (data[0] == 2 || data[2] != GLANCE_INCOMING_CALL)) end_call();
     if (data[0] != 2 && data[2] == GLANCE_INCOMING_CALL) {
         if (added && !existing && (!s.call.token || s.call.uid != uid)) {
@@ -290,7 +297,7 @@ static void from_source(const uint8_t data[8])
         if (s.call.token && s.call.uid == uid) {
             bool changed_action = (data[1] ^ s.call_flags) & GLANCE_ANCS_NEGATIVE;
             s.call_flags = data[1];
-            s.call.audible = !(data[1] & FLAG_SILENT);
+            s.call.audible = !(data[1] & GLANCE_ANCS_SILENT);
             if (s.call.action == CALL_CHECKING || (changed_action && s.call.action < CALL_SENDING))
                 s.call.action = (s.call_flags & GLANCE_ANCS_NEGATIVE) ? CALL_CHECKING : CALL_NO_ACTION;
             s.call_needs_data = true;
@@ -299,14 +306,15 @@ static void from_source(const uint8_t data[8])
         }
         return; // A live call is an overlay, not an inbox item.
     }
-    if (data[0] == 2) {
-        if (s.request == 1 && s.uid == uid) s.removed = true;
+    if (data[0] == 2 || !glance_needs_attributes(data[2])) {
         glance_gone(uid);
     } else {
-        glance_arrived(uid, data[2], added, added && !(data[1] & FLAG_SILENT) && !existing, existing);
-        if (s.count == GLANCE_MAX) --s.count;
-        memmove(s.queue + 1, s.queue, s.count++ * sizeof(s.queue[0]));
-        s.queue[0].uid = uid;
+        if (s.count == GLANCE_MAX) {
+            --s.count;
+            memmove(s.queue, s.queue + 1, s.count * sizeof(s.queue[0]));
+        }
+        s.queue[s.count++] = (struct queued){.uid = uid, .category = data[2], .flags = data[1],
+            .added = added || previous.added, .existing = added ? existing : previous.existing};
     }
 }
 
@@ -343,8 +351,25 @@ static void from_data(struct os_mbuf *mbuf, uint16_t len)
         }
         if (rc < 0) failed_request();
         else if (rc > 0) s.request = 0;
+    } else if (s.request == 5) {
+        char app[GLANCE_APP];
+        const int rc = glance_decode_app(&s.frame, s.uid, app);
+        if (rc < 0) failed_request();
+        else if (rc > 0) {
+            if (!s.removed) {
+                if (glance_blocks_app(s.active.category, app)) glance_gone(s.uid);
+                else {
+                    // Resume the same notification first; call requests still take precedence.
+                    if (s.count == GLANCE_MAX) --s.count;
+                    memmove(s.queue + 1, s.queue, s.count++ * sizeof(s.queue[0]));
+                    s.active.identified = true;
+                    s.queue[0] = s.active;
+                }
+            }
+            s.request = 0;
+        }
     } else if (s.request == 1) {
-        glance_notice_t notice = {.uid = s.uid};
+        glance_notice_t notice = {.uid = s.uid, .category = s.active.category};
         int rc = glance_decode_notice(&s.frame, s.uid, &notice);
         if (rc == 1 && !s.removed) {
             bool cached = !notice.app[0];
@@ -354,10 +379,11 @@ static void from_data(struct os_mbuf *mbuf, uint16_t len)
                     cached = true;
                 }
             }
-            glance_attributes(&notice);
-            if (!cached) strcpy(s.query_app, notice.app);
+            if (glance_notice_received(&notice, s.active.added, s.active.flags, s.active.existing) && !cached)
+                strcpy(s.query_app, notice.app);
         }
-        if (rc != 0) s.request = 0;
+        if (rc < 0) failed_request();
+        else if (rc > 0) s.request = 0;
     } else {
         char name[GLANCE_NAME] = {0};
         int rc = glance_decode_name(&s.frame, s.query_app, name);
@@ -371,6 +397,10 @@ static void from_data(struct os_mbuf *mbuf, uint16_t len)
 
 static void failed_request(void)
 {
+    if ((s.request == 1 || s.request == 5) && !s.removed && s.active.added) {
+        glance_notice_t notice = {.uid = s.uid, .category = s.active.category};
+        glance_notice_received(&notice, true, s.active.flags, s.active.existing);
+    }
     if (s.request == 2) {
         remember_name(s.query_app, "");
         s.query_app[0] = '\0';
@@ -439,14 +469,17 @@ static void next_request(void)
         n = len + 2;
         s.request = 2;
     } else if (s.count) {
-        uint32_t uid = s.uid = s.queue[0].uid;
+        s.active = s.queue[0];
+        uint32_t uid = s.uid = s.active.uid;
         pending_remove(uid);
         s.removed = false;
+        if (!glance_needs_attributes(s.active.category)) { glance_gone(uid); return; }
+        const bool id_only = !s.active.identified && glance_has_app_rules();
         const uint8_t req[] = {0, uid, uid >> 8, uid >> 16, uid >> 24, 0,
                                1, GLANCE_TITLE - 1, 0, 3, GLANCE_BODY - 1, 0};
-        memcpy(cmd, req, sizeof(req));
-        n = sizeof(req);
-        s.request = 1;
+        n = id_only ? 6 : sizeof(req);
+        memcpy(cmd, req, n);
+        s.request = id_only ? 5 : 1;
     } else return;
     s.frame.len = 0;
     s.deadline = s.tick + PROC_TIMEOUT;
@@ -465,6 +498,7 @@ static void refresh_bond(void)
 {
     int count = 0;
     s.bonded = ble_store_util_bonded_peers(&s.peer, &count, 1) == 0 && count > 0;
+    atomic_store(&has_bond, s.bonded);
 }
 
 static void disconnect(void)
@@ -488,24 +522,30 @@ static void poll(struct ble_npl_event *ev)
         s.proximity = (glance_proximity_t){0};
         glance_signal((glance_distance_t){0});
     }
+    const bool visible = atomic_load(&screen_visible);
+    const uint32_t token = visible ? atomic_load(&wake_sample_token) : 0;
+    const bool sample_guard = token && s.secured && s.bonded && !s.repairing;
+    if (token && !sample_guard) glance_phone_sample(token, GLANCE_RSSI_UNKNOWN, esp_timer_get_time());
     if (s.conn == BLE_HS_CONN_HANDLE_NONE) {
         if (s.tick % RSSI_PERIOD == 0) { advertise(); report(); }
     } else if (!s.secured && s.tick == s.deadline) {
         disconnect();
     } else if (s.secured) {
-        if ((s.locating || atomic_load(&screen_visible)) &&
-            s.tick % (s.locating ? FINDER_PERIOD : RSSI_PERIOD) == 0) {
+        const bool sample_status = (s.locating || visible) &&
+            s.tick % (s.locating ? FINDER_PERIOD : RSSI_PERIOD) == 0;
+        if (sample_status || sample_guard) {
             int8_t rssi;
             const bool valid = !ble_gap_conn_rssi(s.conn, &rssi) && rssi < 0 && rssi >= -127;
-            if (valid) {
-                s.rssi_q = s.have_rssi ? (s.rssi_q * 3 + rssi * 4) / 4 : rssi * 4;
-                s.have_rssi = true;
-                s.bars = glance_bars(s.rssi_q / 4);
-            } else { s.bars = 0; s.have_rssi = false; }
-            if (s.locating) {
-                glance_signal(glance_proximity_sample(&s.proximity, valid ? rssi : GLANCE_RSSI_UNKNOWN));
+            if (sample_guard) glance_phone_sample(token, valid ? rssi : GLANCE_RSSI_UNKNOWN, esp_timer_get_time());
+            if (sample_status) {
+                if (valid) {
+                    s.rssi_q = s.have_rssi ? (s.rssi_q * 3 + rssi * 4) / 4 : rssi * 4;
+                    s.have_rssi = true;
+                    s.bars = glance_bars(s.rssi_q / 4);
+                } else { s.bars = 0; s.have_rssi = false; }
+                if (s.locating) glance_signal(glance_proximity_sample(&s.proximity, valid ? rssi : GLANCE_RSSI_UNKNOWN));
+                report();
             }
-            report();
         }
         if (s.tick % RSSI_PERIOD == 0) {
             const int level = atomic_load(&battery);
